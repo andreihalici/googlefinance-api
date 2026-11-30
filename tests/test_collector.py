@@ -89,3 +89,8 @@ def test_stale_history_tabs_are_removed_and_others_kept():
         sheets.add_tab(title, rows=10)
     assert delete_stale_history_tabs(sheets, older_than_seconds=3600) == 1
     assert sorted(sheets.tabs) == sorted(["Sheet1", f"history-MSFT-{recent}-def456", "worker-1a2b3c", "My notes"])
+
+
+def test_prefixed_tickers_are_saved_under_their_plain_symbol(sheets):
+    quotes = collect_batch(sheets, "worker-test", ["NASDAQ:AAPL", "MSFT"], batch_size=5, timeout=10)
+    assert sorted(quotes) == ["AAPL", "MSFT"]

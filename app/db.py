@@ -69,6 +69,11 @@ def acquire_call(pool: ConnectionPool, calls_per_minute: int) -> None:
 
 # --- Job queue -----------------------------------------------------------------
 
+def run_exists(pool: ConnectionPool, run_at: datetime) -> bool:
+    with pool.connection() as conn:
+        return conn.execute("SELECT 1 FROM runs WHERE run_at = %s", (run_at,)).fetchone() is not None
+
+
 def create_run(pool: ConnectionPool, run_at: datetime, tickers: list[str], batch_size: int) -> int:
     """Create a run and its jobs. Returns the number of jobs, or 0 if the run already exists."""
     with pool.connection() as conn, conn.transaction():

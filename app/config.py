@@ -16,6 +16,15 @@ def _int(name: str, default: int) -> int:
     return int(value) if value else default
 
 
+def _bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    return default if not value else value in ("1", "true", "yes", "on")
+
+
+def _list(name: str, default: str) -> tuple[str, ...]:
+    return tuple(v.strip().lower() for v in (os.environ.get(name) or default).split(",") if v.strip())
+
+
 @dataclass(frozen=True)
 class Settings:
     # postgresql://user:password@host:5432/dbname (add ?sslmode=require for remote servers)
@@ -37,10 +46,20 @@ class Settings:
 
     # Tickers per spreadsheet batch; each ticker uses one row of GOOGLEFINANCE() formulas.
     batch_size: int = field(default_factory=lambda: _int("BATCH_SIZE", 200))
-    # How often the scheduler starts a collection run.
+    # When collection runs happen. With SCHEDULE_TIME set (e.g. 16:30), once a day
+    # at that time in SCHEDULE_TIMEZONE, on SCHEDULE_DAYS. Otherwise every
+    # SCHEDULE_INTERVAL_SECONDS.
+    schedule_time: str | None = field(default_factory=lambda: os.environ.get("SCHEDULE_TIME") or None)
+    schedule_timezone: str = field(default_factory=lambda: os.environ.get("SCHEDULE_TIMEZONE") or "America/New_York")
+    schedule_days: tuple[str, ...] = field(default_factory=lambda: _list("SCHEDULE_DAYS", "mon,tue,wed,thu,fri"))
     schedule_interval_seconds: int = field(default_factory=lambda: _int("SCHEDULE_INTERVAL_SECONDS", 900))
+
+    # Which tickers to collect: "file" (tickers_file) and/or "nasdaq" (every
+    # NASDAQ-listed security, from Nasdaq's daily symbol directory).
+    ticker_sources: tuple[str, ...] = field(default_factory=lambda: _list("TICKER_SOURCES", "file"))
     tickers_file: Path = field(default_factory=lambda: Path(os.environ.get(
         "TICKERS_FILE", PROJECT_ROOT / "config" / "tickers.txt")))
+    nasdaq_include_etfs: bool = field(default_factory=lambda: _bool("NASDAQ_INCLUDE_ETFS", True))
 
     # How long Google may take to calculate the formulas before a batch is retried.
     calculation_timeout_seconds: int = field(default_factory=lambda: _int("CALCULATION_TIMEOUT_SECONDS", 180))

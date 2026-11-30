@@ -41,6 +41,12 @@ def is_valid_ticker(ticker: str) -> bool:
     return bool(_TICKER_RE.match(ticker))
 
 
+def bare_symbol(ticker: str) -> str:
+    """The symbol without its exchange prefix: NASDAQ:AAPL -> AAPL. Quotes are stored
+    under this, so they're found with or without the prefix."""
+    return ticker.rsplit(":", 1)[-1].upper()
+
+
 def serial_to_datetime(value) -> datetime | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None

@@ -13,7 +13,7 @@ from starlette.responses import RedirectResponse
 from app import db
 from app.collector import CalculationTimeout, UnknownTicker, collect_history, delete_stale_history_tabs
 from app.config import Settings
-from app.quotes import ATTRIBUTES, TICKER_PATTERN
+from app.quotes import ATTRIBUTES, TICKER_PATTERN, bare_symbol
 from app.runtime import GoogleNotConfigured, open_database, setup_logging, sheets_client
 
 log = logging.getLogger("api")
@@ -22,7 +22,7 @@ _TYPES = {"decimal": float, "int": int, "timestamp": datetime, "text": str}
 
 Quote = create_model(
     "Quote",
-    ticker=(str, Field(description="Ticker symbol.")),
+    ticker=(str, Field(description="Ticker symbol, without exchange prefix.")),
     collected_at=(datetime, Field(description="When this snapshot was collected (start of the collection run).")),
     **{name: (_TYPES[kind] | None, Field(None, description=description))
        for name, kind, description in ATTRIBUTES},
@@ -85,9 +85,9 @@ async def docs_redirect():
          responses={404: {"description": "No quotes collected for this ticker yet"}})
 def get_realtime_quote(request: Request, ticker_symbol: Ticker):
     """The most recent quote collected for a ticker."""
-    quote = db.latest_quote(request.app.state.pool, ticker_symbol.upper())
+    quote = db.latest_quote(request.app.state.pool, bare_symbol(ticker_symbol))
     if not quote:
-        raise HTTPException(404, f"No quotes collected for {ticker_symbol.upper()} yet. "
+        raise HTTPException(404, f"No quotes collected for {bare_symbol(ticker_symbol)} yet. "
                                  "Is it listed in the tickers file?")
     return quote
 
@@ -98,7 +98,7 @@ def get_ticker_snapshots(request: Request, ticker_symbol: Ticker,
                          end: Annotated[datetime | None, Query(description="Latest collection time (exclusive)")] = None,
                          limit: Annotated[int, Query(ge=1, le=10_000)] = 100):
     """One ticker's collected quotes over time, newest first."""
-    return db.quotes_for_ticker(request.app.state.pool, ticker_symbol.upper(), start, end, limit)
+    return db.quotes_for_ticker(request.app.state.pool, bare_symbol(ticker_symbol), start, end, limit)
 
 
 @app.get("/snapshots", response_model=list[Quote])

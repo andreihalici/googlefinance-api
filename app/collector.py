@@ -4,7 +4,7 @@ import re
 import secrets
 import time
 
-from app.quotes import ATTRIBUTE_NAMES, is_valid_ticker, parse_row, serial_to_datetime
+from app.quotes import ATTRIBUTE_NAMES, bare_symbol, is_valid_ticker, parse_row, serial_to_datetime
 from google_sheets.client import a1_range
 
 log = logging.getLogger(__name__)
@@ -69,7 +69,8 @@ def collect_batch(client, tab: str, tickers: list[str], batch_size: int,
                   timeout: float) -> dict[str, dict]:
     """Collect every attribute for up to batch_size tickers with one write and a few reads.
 
-    Returns {ticker: {attribute: value}}; tickers Google has no data for are left out.
+    Returns {symbol: {attribute: value}}, keyed by the symbol without its exchange
+    prefix (NASDAQ:AAPL -> AAPL); tickers Google has no data for are left out.
     """
     if len(tickers) > batch_size:
         raise ValueError(f"{len(tickers)} tickers don't fit a batch of {batch_size}")
@@ -93,7 +94,7 @@ def collect_batch(client, tab: str, tickers: list[str], batch_size: int,
         if all(value is None for value in parsed.values()):
             log.warning("No data from Google Finance for %s", ticker)
             continue
-        quotes[ticker] = parsed
+        quotes[bare_symbol(ticker)] = parsed
     return quotes
 
 

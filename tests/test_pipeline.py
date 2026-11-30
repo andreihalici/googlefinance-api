@@ -190,3 +190,16 @@ def test_client_retries_rate_limits_and_server_errors(status):
 def test_client_asks_only_for_sheets_access():
     from google_sheets.client import SCOPES
     assert SCOPES == ["https://www.googleapis.com/auth/spreadsheets"]  # no Drive access
+
+
+def test_daily_view_keeps_the_last_snapshot_of_each_trading_day(clean_db):
+    def snap(collected, traded, price):
+        values = {name: None for name in db.ATTRIBUTE_NAMES}
+        values.update(price=price, tradetime=traded)
+        db.save_quotes(clean_db, collected, {"AAPL": values})
+    snap(datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc), datetime(2026, 12, 1, 10, 0), 100)
+    snap(datetime(2026, 12, 1, 21, 30, tzinfo=timezone.utc), datetime(2026, 12, 1, 16, 0), 101)  # after the close
+    snap(datetime(2026, 12, 2, 21, 30, tzinfo=timezone.utc), datetime(2026, 12, 2, 16, 0), 105)
+    snap(datetime(2026, 12, 3, 21, 30, tzinfo=timezone.utc), datetime(2026, 12, 2, 16, 0), 105)  # holiday: same trade day
+    days = rows(clean_db, "SELECT trade_date::text, price FROM daily_quotes ORDER BY trade_date")
+    assert [(d["trade_date"], float(d["price"])) for d in days] == [("2026-12-01", 101.0), ("2026-12-02", 105.0)]

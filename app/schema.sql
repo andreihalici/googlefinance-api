@@ -29,6 +29,27 @@ CREATE TABLE IF NOT EXISTS quotes (
 );
 CREATE INDEX IF NOT EXISTS quotes_by_time ON quotes (collected_at, ticker);
 
+-- One trading day per ticker: the last snapshot of each day, by trade date.
+-- With a daily run after the close, this is the day's open, high, low, close
+-- (price) and volume, plus the other attributes.
+CREATE OR REPLACE VIEW daily_quotes AS
+SELECT DISTINCT ON (ticker, tradetime::date)
+       tradetime::date AS trade_date, *
+FROM quotes
+WHERE tradetime IS NOT NULL
+ORDER BY ticker, tradetime::date, collected_at DESC;
+
+-- Ticker lists downloaded from exchanges (e.g. NASDAQ), refreshed before each run.
+CREATE TABLE IF NOT EXISTS tickers (
+    source     text        NOT NULL,   -- e.g. 'nasdaq'
+    symbol     text        NOT NULL,   -- e.g. 'AAPL'
+    name       text,
+    is_etf     boolean     NOT NULL DEFAULT false,
+    active     boolean     NOT NULL DEFAULT true,   -- false once it leaves the list
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source, symbol)
+);
+
 -- One row per scheduled collection. run_at is aligned to the schedule
 -- interval, so several schedulers can't create the same run twice.
 CREATE TABLE IF NOT EXISTS runs (

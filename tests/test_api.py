@@ -95,3 +95,8 @@ def test_history_still_loading_is_504(api):
 def test_docs_describe_every_attribute(api):
     assert "The 52-week high price." in api.get("/openapi.json").text
     assert api.get("/", follow_redirects=False).headers["location"] == "/docs"
+
+
+def test_exchange_prefix_is_optional(api):
+    assert api.get("/stocks/realtime/NASDAQ:AAPL").json()["ticker"] == "AAPL"
+    assert len(api.get("/stocks/snapshots/nasdaq:aapl").json()) == 2
