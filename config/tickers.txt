@@ -1,0 +1,24 @@
+# Tickers to collect on every run, one per line. Blank lines and # comments are ignored.
+# Use Google Finance symbols, optionally with an exchange prefix (e.g. NASDAQ:GOOG).
+# The file is mounted into the containers, so edits apply from the next run
+# without rebuilding the image.
+AAPL
+MSFT
+GOOGL
+AMZN
+NVDA
+META
+TSLA
+BRK.B
+JPM
+V
+MA
+UNH
+JNJ
+XOM
+WMT
+PG
+HD
+KO
+PEP
+COST
