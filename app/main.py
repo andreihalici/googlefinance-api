@@ -1,11 +1,13 @@
-import json
-import os
-import coloredlogs, logging
+import logging
+from pathlib import Path
 
-from fastapi import FastAPI
+import coloredlogs
+from fastapi import FastAPI, HTTPException
+from fastapi import Path as PathParam
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.errors import HttpError
 from starlette.responses import RedirectResponse
 from google_sheets import api_functionality
 
@@ -18,25 +20,31 @@ SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets"
 ]
 
+# Resolve files from the project root, not the directory the server was started in.
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
+REALTIME_TEMPLATE = ARTIFACTS_DIR / "GOOGLEFINANCE-StocksRealTime-TEMPLATE.csv"
+HISTORICAL_TEMPLATE = ARTIFACTS_DIR / "GOOGLEFINANCE-HistoricalMarketData-TEMPLATE.csv"
+
 ''' Generate required credentials to interact with Google Sheets API
 More information: https://cloud.google.com/docs/authentication/provide-credentials-adc
 '''
-TOKEN_FILE = "token.json"
-CREDENTIALS_FILE = "credentials.json"
+TOKEN_FILE = PROJECT_ROOT / "token.json"
+CREDENTIALS_FILE = PROJECT_ROOT / "credentials.json"
 
 creds = None
 # The file token.json stores the user's access and refresh tokens, and is
 # created automatically when the authorization flow completes for the first
 # time.
-if os.path.exists(TOKEN_FILE):
-    creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+if TOKEN_FILE.exists():
+    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
 # If there are no (valid) credentials available, let the user log in.
 if not creds or not creds.valid:
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
     else:
         flow = InstalledAppFlow.from_client_secrets_file(
-            CREDENTIALS_FILE, SCOPES)
+            str(CREDENTIALS_FILE), SCOPES)
         creds = flow.run_local_server(port=0)
     # Save the credentials for the next run
     with open(TOKEN_FILE, 'w') as token:
@@ -52,66 +60,58 @@ app = FastAPI(
     },
 )
 
+# Ticker symbols as Google Finance accepts them, e.g. AAPL, NASDAQ:GOOG, BRK.B, .DJI.
+# The symbol is pasted into a spreadsheet, so characters like commas, quotes and
+# "=" must be rejected to stop them from adding cells or formulas.
+TickerSymbol = PathParam(pattern=r"^[A-Za-z0-9.:_-]{1,30}$",
+                         description="Ticker symbol, optionally with an exchange prefix (e.g. NASDAQ:GOOG)")
+
+
+def fetch_sheet_values(ticker_symbol: str, template: Path, range_name: str) -> dict:
+    """Fill a temporary spreadsheet from the CSV template and return the values in range_name."""
+    spreadsheetId = None
+    try:
+        spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
+        logging.info("The generated spreadsheetId is: %s", spreadsheetId)
+
+        api_functionality.update_from_csv(creds, spreadsheetId, ticker_symbol, template)
+
+        return api_functionality.get_values(creds, spreadsheetId, range_name)
+
+    except HttpError as error:
+        logging.error("Google API request failed for %s", ticker_symbol, exc_info=True)
+        raise HTTPException(status_code=502,
+                            detail=f"Google API request failed: {error.reason}") from error
+
+    finally:
+        if spreadsheetId:
+            try:
+                api_functionality.delete_spreadsheet(creds, spreadsheetId)
+                logging.info("Deleted %s successfully", spreadsheetId)
+            except Exception:
+                # Don't let a failed cleanup replace the response or the original error.
+                logging.error("Could not delete spreadsheet %s", spreadsheetId, exc_info=True)
+
+
 @app.get("/")
 async def docs_redirect():
     return RedirectResponse(url='/docs')
 
 @app.get("/stocks/realtime/{ticker_symbol}")
-def get_ticker_symbol_realtime_info(ticker_symbol: str):
-    CSV_TEMPLATE_FILE = os.getcwd() + str("/artifacts/GOOGLEFINANCE-StocksRealTime-TEMPLATE.csv")
+def get_ticker_symbol_realtime_info(ticker_symbol: str = TickerSymbol):
+    sheet_data = fetch_sheet_values(ticker_symbol, REALTIME_TEMPLATE, "A4:B22")
 
-    spreadsheetId = None
-    try:
-        spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
-
-        logging.info("The generated spreadsheetId is: %s", spreadsheetId)
-
-        api_functionality.update_from_csv(creds, spreadsheetId, ticker_symbol, CSV_TEMPLATE_FILE)
-
-        sheet_data = api_functionality.get_values(creds, spreadsheetId, "A4:B22")
-
-        json_object = json.dumps(dict(sheet_data['values']), indent=4)
-
-        return json_object
-
-    except Exception:
-        logging.error("Exception occurred", exc_info=True)
-
-    finally:
-        # create_spreadsheet returns the HttpError instead of an ID on failure
-        if isinstance(spreadsheetId, str):
-            api_functionality.delete_spreadsheet(creds, spreadsheetId)
-            logging.info("Deleted %s successfully", spreadsheetId)
+    # Google Sheets leaves empty cells out of a row, so an attribute without
+    # a value comes back as a one-element row.
+    return {row[0]: row[1] if len(row) > 1 else None
+            for row in sheet_data.get('values', []) if row}
 
 @app.get("/stocks/historical/{ticker_symbol}")
-def get_ticker_symbol_historical_info(ticker_symbol: str):
-    CSV_TEMPLATE_FILE = os.getcwd() + str("/artifacts/GOOGLEFINANCE-HistoricalMarketData-TEMPLATE.csv")
+def get_ticker_symbol_historical_info(ticker_symbol: str = TickerSymbol):
+    sheet_data = fetch_sheet_values(ticker_symbol, HISTORICAL_TEMPLATE, "Sheet1")
 
-    spreadsheetId = None
-    try:
-        spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
-        logging.info("The generated spreadsheetId is: %s", spreadsheetId)
+    # Cleanup some unused keys
+    for key in ['range', 'majorDimension']:
+        sheet_data.pop(key, None)
 
-        api_functionality.update_from_csv(creds, spreadsheetId, ticker_symbol, CSV_TEMPLATE_FILE)
-
-        sheet_data = api_functionality.get_values(creds, spreadsheetId, "Sheet1")
-
-        # Cleanup some unused keys
-        keys_to_remove = ['range', 'majorDimension']
-
-        for key in keys_to_remove:
-            if key in sheet_data:
-                del sheet_data[key]
-
-        json_object = json.dumps(sheet_data, indent=4)
-
-        return json_object
-
-    except Exception:
-        logging.error("Exception occurred", exc_info=True)
-
-    finally:
-        # create_spreadsheet returns the HttpError instead of an ID on failure
-        if isinstance(spreadsheetId, str):
-            api_functionality.delete_spreadsheet(creds, spreadsheetId)
-            logging.info("Deleted %s successfully", spreadsheetId)
+    return sheet_data
