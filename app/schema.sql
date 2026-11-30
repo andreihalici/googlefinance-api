@@ -39,7 +39,7 @@ FROM quotes
 WHERE tradetime IS NOT NULL
 ORDER BY ticker, tradetime::date, collected_at DESC;
 
--- Ticker lists downloaded from exchanges (e.g. NASDAQ), refreshed before each run.
+-- Ticker lists downloaded from exchanges (NASDAQ, other US exchanges), refreshed before each run.
 CREATE TABLE IF NOT EXISTS tickers (
     source     text        NOT NULL,   -- e.g. 'nasdaq'
     symbol     text        NOT NULL,   -- e.g. 'AAPL'
@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS tickers (
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (source, symbol)
 );
+-- Google Finance exchange prefix (NASDAQ, NYSE, ...); NULL means none.
+ALTER TABLE tickers ADD COLUMN IF NOT EXISTS exchange text;
 
 -- One row per scheduled collection. run_at is aligned to the schedule
 -- interval, so several schedulers can't create the same run twice.
@@ -71,6 +73,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     error       text
 );
 CREATE INDEX IF NOT EXISTS jobs_open ON jobs (id) WHERE status IN ('pending', 'running');
+-- A failed job isn't retried before this time (growing delays between attempts).
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS available_at timestamptz;
 
 -- Google API calls made per minute, shared by every container.
 CREATE TABLE IF NOT EXISTS rate_limit (

@@ -5,6 +5,8 @@ Sheets running GOOGLEFINANCE().
 - Tickers starting with BAD return #N/A, like symbols Google doesn't know.
 - Empty cells are dropped from the end of rows, as the real API does.
 - Writing to or reading from a tab that doesn't exist fails with HTTP 400.
+- With `throttled = True`, every attribute but the currency comes back #N/A,
+  as when Google limits GOOGLEFINANCE() after heavy use.
 """
 import itertools
 import re
@@ -51,6 +53,7 @@ class FakeSheets:
         self.before_call = before_call
         self.loading_reads = loading_reads
         self.spreadsheet_id = spreadsheet_id
+        self.throttled = False
         self.title = "googlefinance-api"
         self.shared = True
         self.tabs = {"Sheet1": {"sheet_id": 0, "rows": 1000, "columns": 26, "cells": [], "reads": 0}}
@@ -138,7 +141,9 @@ class FakeSheets:
             values = []
             for cell in row:
                 formula = FORMULA.match(str(cell))
-                if formula:
+                if formula and self.throttled and formula.group(2) != "currency":
+                    values.append("#N/A")
+                elif formula:
                     values.append(fake_value(*formula.groups()))
                 else:  # a leading ' marks text and isn't part of the value
                     values.append(cell[1:] if isinstance(cell, str) and cell.startswith("'") else cell)

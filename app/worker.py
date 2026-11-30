@@ -10,7 +10,7 @@ import signal
 import threading
 
 from app import db
-from app.collector import BATCH_COLUMNS, batch_tab_rows, collect_batch
+from app.collector import BATCH_COLUMNS, GoogleThrottled, batch_tab_rows, collect_batch
 from app.config import Settings
 from app.runtime import open_database, setup_logging, sheets_client
 
@@ -85,9 +85,17 @@ class Worker:
             db.finish_job(self.pool, job["id"], s.worker_id)
             log.info("Job %s done: saved %d quotes", job["id"], len(quotes))
         except Exception as error:
-            log.error("Job %s failed", job["id"], exc_info=True)
-            db.fail_job(self.pool, job["id"], s.worker_id, f"{type(error).__name__}: {error}", s.max_attempts)
+            delay = s.retry_delay_seconds * 2 ** (job["attempts"] - 1)
+            if isinstance(error, GoogleThrottled):
+                log.warning("Job %s throttled by Google (%s); retrying in %ds", job["id"], error, delay)
+            else:
+                log.error("Job %s failed; retrying in %ds", job["id"], delay, exc_info=True)
+            db.fail_job(self.pool, job["id"], s.worker_id, f"{type(error).__name__}: {error}",
+                        s.max_attempts, retry_delay_seconds=delay)
             self.tab_checked = False  # the tab may have been deleted; check before the next job
+            if isinstance(error, GoogleThrottled):
+                # Give Google a break before the next batch too.
+                self.stop.wait(s.retry_delay_seconds)
         return True
 
     def run(self) -> None:

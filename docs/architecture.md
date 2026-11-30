@@ -31,7 +31,7 @@ flowchart LR
 | Component | Code | What it does |
 |---|---|---|
 | Scheduler | `app/scheduler.py` | Daily at `SCHEDULE_TIME` (or every `SCHEDULE_INTERVAL_SECONDS`), creates a **run** and splits the tickers into **jobs** of `BATCH_SIZE`. |
-| Ticker lists | `app/tickers.py` | Combines `config/tickers.txt` with every NASDAQ-listed security, downloaded from Nasdaq's symbol directory before each run. |
+| Ticker lists | `app/tickers.py` | Combines `config/tickers.txt` with every security listed on NASDAQ and on the other US exchanges, downloaded from Nasdaq's symbol directories before each run and converted to Google's symbol formats. |
 | Worker | `app/worker.py`, `app/collector.py` | Claims a job, writes one row of formulas per ticker into its tab, waits for Google to calculate, saves the quotes. |
 | API | `app/main.py` | Serves stored quotes. Fetches daily history from Google on demand. |
 | Database layer | `app/db.py`, `app/schema.sql` | All SQL: schema, job queue, rate limiter, sheet pool, quote storage and queries. |
@@ -110,7 +110,7 @@ The other tables are bookkeeping:
 | `jobs` | The work queue: tickers, status (`pending`, `running`, `done`, `failed`), attempts, worker, last error. |
 | `rate_limit` | Google API calls made per minute, by all containers together. |
 | `tab_pool` | Reusable worker tabs and which worker currently leases each. |
-| `tickers` | The downloaded NASDAQ list; symbols that leave it are kept but marked inactive. |
+| `tickers` | The downloaded exchange lists, with Google's exchange prefix per symbol; symbols that leave a list are kept but marked inactive. |
 | `daily_quotes` (view) | One row per ticker per trading day (by `tradetime`): the last snapshot of that day. |
 
 The schema is in `app/schema.sql`. Every container applies it at startup
@@ -144,7 +144,8 @@ why more workers can help: each worker's batch calculates in parallel. In practi
 | What goes wrong | What happens |
 |---|---|
 | A Google call fails with 429/5xx | Retried with backoff (up to 5 times). |
-| A batch fails (Google error, values still loading after `CALCULATION_TIMEOUT_SECONDS`) | The job goes back to `pending` with the error recorded, and is retried up to `MAX_ATTEMPTS`, then marked `failed`. |
+| A batch fails (Google error, values still loading after `CALCULATION_TIMEOUT_SECONDS`) | The job goes back to `pending` with the error recorded, and is retried after `RETRY_DELAY_SECONDS`, doubling each time (2, 4, 8, 16 minutes), up to `MAX_ATTEMPTS`; then it's marked `failed`. |
+| Google throttles `GOOGLEFINANCE()` (more than half a batch comes back without a price) | Nothing is saved for that batch; it's retried like a failure, and the worker pauses for `RETRY_DELAY_SECONDS` before its next batch. Seen after about 30 batches in quick succession; the retry succeeded. |
 | A worker dies mid-job | The job stays `running`; after `JOB_TIMEOUT_SECONDS` another worker claims it. If the first worker was only stuck and comes back, its late "done" or "failed" update is ignored (updates check `worker = me`); any quotes it saves are the same rows the new worker writes. |
 | A worker dies holding a tab | Its lease in `tab_pool` expires and another worker reuses the tab. |
 | Someone deletes a worker's tab | That job fails once; the worker recreates the tab and the retry succeeds. |
@@ -205,7 +206,12 @@ database.
 
 - `GOOGLEFINANCE()` data can be delayed by up to 20 minutes, and Google
   doesn't guarantee it for heavy automated use.
-- Measured on a full NASDAQ run (4,919 tickers, 25 batches of 200, 2 workers):
-  1 minute 44 seconds, every batch calculated by the first read, 57 Google
-  calls, 99.2% of tickers with data. The rest are securities Google Finance
-  doesn't list (mostly new ETFs and SPACs).
+- Measured on a full run of every US-listed security (12,451 tickers, 63
+  batches of 200, 2 workers): 5 minutes 24 seconds, at most 30 Google calls a
+  minute, 99.3% of tickers with a price. Google throttled one batch after
+  about 3 minutes of continuous collection; its retry succeeded. The tickers
+  without data are securities Google Finance doesn't list (mostly new ETFs
+  and SPACs). A NASDAQ-only run (4,919 tickers) takes 1 minute 44 seconds.
+- Symbol formats were checked against Google: exchange prefixes NASDAQ, NYSE,
+  NYSEAMERICAN, NYSEARCA and BATS; class shares as written (`BRK.B`);
+  preferred shares as base-series (`ABR-D`).

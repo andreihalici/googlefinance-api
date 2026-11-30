@@ -36,6 +36,17 @@ class UnknownTicker(Exception):
     """Google Finance has no data for this ticker."""
 
 
+class GoogleThrottled(Exception):
+    """Most of a batch came back empty: Google is limiting GOOGLEFINANCE() for a while."""
+
+
+# A batch where more than this share of tickers has no price was throttled, not
+# full of unknown symbols (normally about 1% have no data). Small batches are
+# too noisy to tell.
+THROTTLED_SHARE = 0.5
+THROTTLE_MIN_BATCH = 20
+
+
 def column_letter(number: int) -> str:
     """1 -> A, 26 -> Z, 27 -> AA."""
     letters = ""
@@ -88,13 +99,18 @@ def collect_batch(client, tab: str, tickers: list[str], batch_size: int,
     values = _wait_for_values(client, a1_range(tab, f"B2:{last_column}{len(tickers) + 1}"), timeout)
     values += [[] for _ in range(len(tickers) - len(values))]  # Sheets drops trailing empty rows
 
-    quotes = {}
+    quotes, missing = {}, []
     for ticker, row in zip(tickers, values):
         parsed = parse_row(row)
-        if all(value is None for value in parsed.values()):
-            log.warning("No data from Google Finance for %s", ticker)
+        # Without a price there's no usable quote (sometimes only the currency comes back).
+        if parsed["price"] is None:
+            missing.append(ticker)
             continue
         quotes[bare_symbol(ticker)] = parsed
+    if len(tickers) >= THROTTLE_MIN_BATCH and len(missing) > THROTTLED_SHARE * len(tickers):
+        raise GoogleThrottled(f"{len(missing)} of {len(tickers)} tickers came back empty")
+    if missing:
+        log.warning("No data from Google Finance for %d ticker(s): %s", len(missing), ", ".join(missing[:20]))
     return quotes
 
 

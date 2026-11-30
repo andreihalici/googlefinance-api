@@ -17,8 +17,8 @@ RUN_AT = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
 
 
 def settings(tickers_path, **overrides):
-    return Settings(tickers_file=tickers_path, batch_size=3, schedule_interval_seconds=900,
-                    job_timeout_seconds=60, max_attempts=2, **overrides)
+    return Settings(**{"tickers_file": tickers_path, "batch_size": 3, "schedule_interval_seconds": 900,
+                       "job_timeout_seconds": 60, "max_attempts": 2, "retry_delay_seconds": 0, **overrides})
 
 
 def rows(pool, query, *params):
@@ -203,3 +203,42 @@ def test_daily_view_keeps_the_last_snapshot_of_each_trading_day(clean_db):
     snap(datetime(2026, 12, 3, 21, 30, tzinfo=timezone.utc), datetime(2026, 12, 2, 16, 0), 105)  # holiday: same trade day
     days = rows(clean_db, "SELECT trade_date::text, price FROM daily_quotes ORDER BY trade_date")
     assert [(d["trade_date"], float(d["price"])) for d in days] == [("2026-12-01", 101.0), ("2026-12-02", 105.0)]
+
+
+def test_throttled_batch_is_retried_later_not_saved_empty(clean_db, tickers_file):
+    s = settings(tickers_file(*[f"T{i:03d}" for i in range(25)]), batch_size=25, retry_delay_seconds=300)
+    schedule(s, clean_db, NOW)
+    sheets = FakeSheets(loading_reads=0)
+    sheets.throttled = True
+    worker = Worker(s, clean_db, sheets)
+    worker.stop.set()            # skip the pause after a throttled batch
+    worker.run_once()
+    job = rows(clean_db, "SELECT status, attempts, error, available_at > now() AS waiting FROM jobs")[0]
+    assert job["status"] == "pending" and job["waiting"] and "25 of 25 tickers came back empty" in job["error"]
+    assert rows(clean_db, "SELECT count(*) AS n FROM quotes")[0]["n"] == 0   # nothing half-empty stored
+    assert not worker.run_once()  # not retried before the delay is over
+
+    sheets.throttled = False
+    with clean_db.connection() as conn:
+        conn.execute("UPDATE jobs SET available_at = now() - interval '1 second'")
+    assert worker.run_once()
+    assert rows(clean_db, "SELECT status FROM jobs")[0]["status"] == "done"
+    assert rows(clean_db, "SELECT count(*) AS n FROM quotes")[0]["n"] == 25
+
+
+def test_retry_delay_doubles_with_each_attempt(clean_db, tickers_file):
+    s = settings(tickers_file("AAPL"), max_attempts=5, retry_delay_seconds=100)
+    schedule(s, clean_db, NOW)
+
+    class Broken(FakeSheets):
+        def read(self, *args):
+            raise HttpError(mock.Mock(status=403, reason="Forbidden"), b"")
+
+    worker = Worker(s, clean_db, Broken())
+    delays = []
+    for _ in range(3):
+        worker.run_once()
+        delays.append(round(rows(clean_db, "SELECT extract(epoch FROM available_at - finished_at) AS d FROM jobs")[0]["d"]))
+        with clean_db.connection() as conn:
+            conn.execute("UPDATE jobs SET available_at = now() - interval '1 second'")
+    assert delays == [100, 200, 400]

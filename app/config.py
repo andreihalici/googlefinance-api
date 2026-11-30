@@ -54,17 +54,21 @@ class Settings:
     schedule_days: tuple[str, ...] = field(default_factory=lambda: _list("SCHEDULE_DAYS", "mon,tue,wed,thu,fri"))
     schedule_interval_seconds: int = field(default_factory=lambda: _int("SCHEDULE_INTERVAL_SECONDS", 900))
 
-    # Which tickers to collect: "file" (tickers_file) and/or "nasdaq" (every
-    # NASDAQ-listed security, from Nasdaq's daily symbol directory).
+    # Which tickers to collect, comma-separated: "file" (tickers_file), "nasdaq"
+    # (every NASDAQ-listed security) and "other" (every security on the other US
+    # exchanges: NYSE, NYSE American, NYSE Arca, Cboe BZX). See app/tickers.py.
     ticker_sources: tuple[str, ...] = field(default_factory=lambda: _list("TICKER_SOURCES", "file"))
     tickers_file: Path = field(default_factory=lambda: Path(os.environ.get(
         "TICKERS_FILE", PROJECT_ROOT / "config" / "tickers.txt")))
-    nasdaq_include_etfs: bool = field(default_factory=lambda: _bool("NASDAQ_INCLUDE_ETFS", True))
+    # Include ETFs from the exchange lists. NASDAQ_INCLUDE_ETFS is the older name.
+    include_etfs: bool = field(default_factory=lambda: _bool("INCLUDE_ETFS", _bool("NASDAQ_INCLUDE_ETFS", True)))
 
     # How long Google may take to calculate the formulas before a batch is retried.
     calculation_timeout_seconds: int = field(default_factory=lambda: _int("CALCULATION_TIMEOUT_SECONDS", 180))
     # A running job older than this is assumed to belong to a dead worker.
     job_timeout_seconds: int = field(default_factory=lambda: _int("JOB_TIMEOUT_SECONDS", 900))
-    max_attempts: int = field(default_factory=lambda: _int("MAX_ATTEMPTS", 3))
+    max_attempts: int = field(default_factory=lambda: _int("MAX_ATTEMPTS", 5))
+    # Wait before retrying a failed job; doubles with every attempt (2, 4, 8, 16 minutes).
+    retry_delay_seconds: int = field(default_factory=lambda: _int("RETRY_DELAY_SECONDS", 120))
     worker_id: str = field(default_factory=lambda: os.environ.get(
         "WORKER_ID", f"{socket.gethostname()}-{os.getpid()}"))

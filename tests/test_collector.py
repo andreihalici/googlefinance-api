@@ -5,8 +5,8 @@ from decimal import Decimal
 
 import pytest
 
-from app.collector import (CalculationTimeout, UnknownTicker, collect_batch, collect_history,
-                           delete_stale_history_tabs)
+from app.collector import (CalculationTimeout, GoogleThrottled, UnknownTicker, collect_batch,
+                           collect_history, delete_stale_history_tabs)
 from tests.fakes import FakeSheets
 
 
@@ -94,3 +94,17 @@ def test_stale_history_tabs_are_removed_and_others_kept():
 def test_prefixed_tickers_are_saved_under_their_plain_symbol(sheets):
     quotes = collect_batch(sheets, "worker-test", ["NASDAQ:AAPL", "MSFT"], batch_size=5, timeout=10)
     assert sorted(quotes) == ["AAPL", "MSFT"]
+
+
+def test_mostly_empty_batch_is_reported_as_throttled():
+    sheets = FakeSheets(loading_reads=0)
+    sheets.add_tab("worker-test", rows=40)
+    sheets.throttled = True
+    with pytest.raises(GoogleThrottled, match="30 of 30"):
+        collect_batch(sheets, "worker-test", [f"T{i:02d}" for i in range(30)], batch_size=30, timeout=10)
+
+
+def test_quotes_without_a_price_are_not_stored(sheets):
+    # e.g. only the currency came back: not a usable quote
+    sheets.throttled = True
+    assert collect_batch(sheets, "worker-test", ["AAPL"], batch_size=5, timeout=10) == {}  # too small to call it throttling

@@ -97,7 +97,7 @@ def claim_job(pool: ConnectionPool, worker_id: str, job_timeout_seconds: int, ma
                             attempts = attempts + 1, error = NULL
             WHERE id = (
                 SELECT id FROM jobs
-                WHERE status = 'pending'
+                WHERE (status = 'pending' AND (available_at IS NULL OR available_at <= now()))
                    OR (status = 'running'
                        AND started_at < now() - make_interval(secs => %(timeout)s)
                        AND attempts < %(max_attempts)s)
@@ -116,14 +116,17 @@ def finish_job(pool: ConnectionPool, job_id: int, worker_id: str) -> None:
         """, (job_id, worker_id))
 
 
-def fail_job(pool: ConnectionPool, job_id: int, worker_id: str, error: str, max_attempts: int) -> None:
-    """Put the job back in the queue, or mark it failed after max_attempts."""
+def fail_job(pool: ConnectionPool, job_id: int, worker_id: str, error: str, max_attempts: int,
+             retry_delay_seconds: float = 0) -> None:
+    """Put the job back in the queue, not to be retried for retry_delay_seconds,
+    or mark it failed after max_attempts."""
     with pool.connection() as conn:
         conn.execute("""
             UPDATE jobs SET status = CASE WHEN attempts >= %s THEN 'failed' ELSE 'pending' END,
-                            error = %s, finished_at = now()
+                            error = %s, finished_at = now(),
+                            available_at = now() + make_interval(secs => %s)
             WHERE id = %s AND worker = %s
-        """, (max_attempts, error[:2000], job_id, worker_id))
+        """, (max_attempts, error[:2000], retry_delay_seconds, job_id, worker_id))
 
 
 def sweep(pool: ConnectionPool, job_timeout_seconds: int, max_attempts: int) -> None:

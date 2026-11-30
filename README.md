@@ -44,7 +44,7 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
                       └──────── Google Sheets API ─┘
 ```
 
-- **Scheduler** (`app/scheduler.py`): once a day at `SCHEDULE_TIME` (or every `SCHEDULE_INTERVAL_SECONDS`) it gathers the tickers, from [config/tickers.txt](config/tickers.txt) and/or every NASDAQ-listed security, splits them into batches and queues one job per batch.
+- **Scheduler** (`app/scheduler.py`): once a day at `SCHEDULE_TIME` (or every `SCHEDULE_INTERVAL_SECONDS`) it gathers the tickers, from [config/tickers.txt](config/tickers.txt) and/or every security listed on NASDAQ and the other US exchanges, splits them into batches and queues one job per batch.
 - **Workers** (`app/worker.py`): each takes a job, writes one row of `GOOGLEFINANCE()` formulas per ticker into its tab of the app's spreadsheet, waits for Google to calculate them, and saves the results. A batch of 200 tickers costs about two Google API calls.
 - **API** (`app/main.py`): serves the stored quotes from PostgreSQL, so requests are fast and don't use Google quota. Only daily history is fetched from Google on demand.
 
@@ -169,19 +169,20 @@ All settings are environment variables, set in `.env` (see [app/config.py](app/c
 | `API_BIND` | `127.0.0.1` | Network address the API is published on. Only set `0.0.0.0` behind an HTTPS proxy with authentication. |
 | `WORKERS` | `2` | Number of worker containers. |
 | `BATCH_SIZE` | `200` | Tickers per batch (rows in a worker's tab). |
-| `TICKER_SOURCES` | `file` | `file` ([config/tickers.txt](config/tickers.txt)), `nasdaq` (every NASDAQ-listed security, about 4,900, from Nasdaq's daily symbol directory), or both: `file,nasdaq`. |
-| `NASDAQ_INCLUDE_ETFS` | `true` | Include NASDAQ-listed ETFs (about 1,300). |
+| `TICKER_SOURCES` | `file` | Comma-separated: `file` ([config/tickers.txt](config/tickers.txt)), `nasdaq` (every NASDAQ-listed security, about 4,900) and `other` (every security on NYSE, NYSE American, NYSE Arca and Cboe BZX, about 7,500), from Nasdaq's daily symbol directories. |
+| `INCLUDE_ETFS` | `true` | Include ETFs from the exchange lists (about 5,800 of the 12,400). |
 | `SCHEDULE_TIME` | — | Run once a day at this time, e.g. `16:30`. If empty, runs every `SCHEDULE_INTERVAL_SECONDS`. |
 | `SCHEDULE_TIMEZONE` | `America/New_York` | Time zone of `SCHEDULE_TIME`. |
 | `SCHEDULE_DAYS` | `mon,tue,wed,thu,fri` | Days the daily run happens. |
 | `SCHEDULE_INTERVAL_SECONDS` | `900` | How often a run starts when `SCHEDULE_TIME` is empty. |
 | `CALCULATION_TIMEOUT_SECONDS` | `180` | How long Google may take to calculate a batch before it's retried. |
 | `JOB_TIMEOUT_SECONDS` | `900` | After this, a running job is assumed abandoned and given to another worker. |
-| `MAX_ATTEMPTS` | `3` | Attempts per job before it's marked failed. |
+| `MAX_ATTEMPTS` | `5` | Attempts per job before it's marked failed. |
+| `RETRY_DELAY_SECONDS` | `120` | Wait before retrying a failed job; doubles each attempt (2, 4, 8, 16 minutes). |
 
 The tickers to collect are listed in [config/tickers.txt](config/tickers.txt). The containers read that file from the host, so changes apply from the next run without rebuilding.
 
-**Every NASDAQ stock, every day.** Set `TICKER_SOURCES=file,nasdaq` and `SCHEDULE_TIME=16:30`. Before each run the scheduler downloads Nasdaq's symbol directory (test issues, warrants, units and rights are left out). A full run of about 4,900 tickers takes under 2 minutes with 2 workers, about 60 Google calls, and stores about 1.4 MB. Quotes are stored under the plain symbol (`AAPL`), and the API accepts it with or without the exchange prefix (`NASDAQ:AAPL`). The `daily_quotes` database view has one row per ticker per trading day. To start a run immediately: `docker compose exec scheduler python -m app.scheduler --now`.
+**Every US-listed stock, every day.** Set `TICKER_SOURCES=file,nasdaq,other` and `SCHEDULE_TIME=16:30`. Before each run the scheduler downloads Nasdaq's symbol directories for NASDAQ and for the other US exchanges (test issues, warrants, units and rights are left out). A full run of about 12,450 tickers takes about 5½ minutes with 2 workers, under 200 Google calls, and stores about 3.5 MB; 99.3% of tickers come back with a price. With only `nasdaq`, it's about 4,900 tickers in under 2 minutes. If Google throttles a batch (most of it comes back empty), the worker pauses and retries it a few minutes later. Quotes are stored under the plain symbol (`AAPL`), and the API accepts it with or without the exchange prefix (`NASDAQ:AAPL`). The `daily_quotes` database view has one row per ticker per trading day. To start a run immediately: `docker compose exec scheduler python -m app.scheduler --now`.
 
 <!-- Testing -->
 ## Testing
