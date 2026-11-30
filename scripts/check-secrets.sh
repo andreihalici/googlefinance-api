@@ -30,6 +30,9 @@ patterns=(
   '"(refresh_token|client_secret)"[[:space:]]*:[[:space:]]*"[^"]+'  # OAuth credentials
   'AIza[0-9A-Za-z_-]{35}'                                  # Google API key
   'ya29\.[0-9A-Za-z_-]{20,}'                               # Google access token
+  'gh[pousr]_[A-Za-z0-9]{30,}'                             # GitHub token
+  'AKIA[0-9A-Z]{16}'                                       # AWS access key
+  'xox[baprs]-[0-9A-Za-z-]{10,}'                           # Slack token
   'postgres(ql)?://[^:/@[:space:]]+:[^@[:space:]]+@'       # database URL with a password
 )
 # Placeholder or development-only database passwords that are fine to commit.

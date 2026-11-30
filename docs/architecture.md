@@ -141,6 +141,7 @@ spreadsheet, though, so how far this scales hasn't been measured yet.
 | A worker dies mid-job | The job stays `running`; after `JOB_TIMEOUT_SECONDS` another worker claims it. If the first worker was only stuck and comes back, its late "done" or "failed" update is ignored (updates check `worker = me`); any quotes it saves are the same rows the new worker writes. |
 | A worker dies holding a tab | Its lease in `tab_pool` expires and another worker reuses the tab. |
 | Someone deletes a worker's tab | That job fails once; the worker recreates the tab and the retry succeeds. |
+| The database is reset | Workers adopt the existing `worker-…` tabs instead of creating new ones. |
 | The worker is stopped (`docker stop`) | It finishes the current job, releases its tab and exits. |
 | The database is briefly unreachable | Workers log the error and retry every few seconds. |
 

@@ -45,6 +45,7 @@ can't narrow this, because a key holder can request any access scope. So:
   GOOGLE_APPLICATION_CREDENTIALS=/home/<you>/.config/googlefinance-api/service-account.json
   ```
 - **Only the API and worker containers get the key.** The scheduler doesn't call Google and doesn't have it.
+- **The containers run as your own user, not root** (`APP_UID`/`APP_GID`, default 1000; check yours with `id -u`). That's also the only account that can read the key after `chmod 600`.
 
 ### If the key may have leaked
 
@@ -77,6 +78,8 @@ can't narrow this, because a key holder can request any access scope. So:
 
 ## Repository
 
-- `.env`, key files and any JSON file in the project root are git-ignored.
+- `.env`, key files and any JSON file in the project root are git-ignored. Make `.env` private too: `chmod 600 .env`.
 - `scripts/check-secrets.sh` blocks commits that contain credentials, after `git config core.hooksPath .githooks`, and the same check runs on GitHub for every push.
+- The GitHub Action is pinned to an exact commit of `actions/checkout`, has read-only access, and doesn't keep the checkout's GitHub token.
+- Every commit records its author's name and email, and GitHub shows them publicly. To keep your email private in future commits, use your GitHub "noreply" address (*GitHub → Settings → Emails*) with `git config user.email`.
 - In GitHub, turn on **Settings → Advanced Security → Secret Protection** and **Push protection**. GitHub then rejects pushes that contain known key formats, including Google service account keys.

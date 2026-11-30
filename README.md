@@ -165,6 +165,7 @@ All settings are environment variables, set in `.env` (see [app/config.py](app/c
 | `GOOGLE_SPREADSHEET_ID` | — | The spreadsheet the app works in, shared with the service account as Editor (required). |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | `./service-account.json` | Key file mounted into the containers. |
 | `GOOGLE_CALLS_PER_MINUTE` | `50` | Google API calls per minute for **all containers together**. Google allows about 60 per minute per user; ask Google for a higher quota before raising this. |
+| `APP_UID` / `APP_GID` | `1000` | User and group the containers run as (not root). Use your own, from `id -u` and `id -g`, so they can read the key file. |
 | `API_BIND` | `127.0.0.1` | Network address the API is published on. Only set `0.0.0.0` behind an HTTPS proxy with authentication. |
 | `WORKERS` | `2` | Number of worker containers. |
 | `BATCH_SIZE` | `200` | Tickers per batch (rows in a worker's tab). |

@@ -15,6 +15,9 @@ x-app: &app
   build: .
   image: googlefinance-api
   restart: unless-stopped
+  # Run as your own user, not root. That is also the only account that can read
+  # the key file (chmod 600). Set APP_UID/APP_GID if yours isn't 1000 (`id -u`).
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
   environment:
     DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
     GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_service_account

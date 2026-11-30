@@ -152,12 +152,15 @@ def lease_tab(pool: ConnectionPool, spreadsheet_id: str, worker_id: str, lease_s
         return row["tab"] if row else None
 
 
-def add_leased_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str, lease_seconds: int) -> None:
+def add_leased_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str, lease_seconds: int) -> bool:
+    """Add a tab to the pool, leased to this worker. False if the pool already has it."""
     with pool.connection() as conn:
-        conn.execute("""
+        return conn.execute("""
             INSERT INTO tab_pool (spreadsheet_id, tab, leased_by, leased_until)
             VALUES (%s, %s, %s, now() + make_interval(secs => %s))
-        """, (spreadsheet_id, tab, worker_id, lease_seconds))
+            ON CONFLICT DO NOTHING
+            RETURNING tab
+        """, (spreadsheet_id, tab, worker_id, lease_seconds)).fetchone() is not None
 
 
 def renew_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str, lease_seconds: int) -> bool:

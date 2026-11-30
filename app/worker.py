@@ -35,15 +35,31 @@ class Worker:
         return self.client.spreadsheet_id
 
     def lease_tab(self) -> str:
-        tab = db.lease_tab(self.pool, self.spreadsheet_id, self.settings.worker_id, self.lease_seconds)
+        s = self.settings
+        tab = db.lease_tab(self.pool, self.spreadsheet_id, s.worker_id, self.lease_seconds)
         if tab:
             log.info("Reusing tab %s", tab)
         else:
-            tab = f"worker-{secrets.token_hex(3)}"
-            db.add_leased_tab(self.pool, self.spreadsheet_id, tab, self.settings.worker_id, self.lease_seconds)
-            log.info("Using new tab %s", tab)
+            tab = self.adopt_tab() or self.new_tab()
         self.tab_checked = False
         return tab
+
+    def adopt_tab(self) -> str | None:
+        """Take over a worker tab the database doesn't know about, e.g. after the database
+        was reset, so old tabs are reused instead of piling up in the spreadsheet."""
+        for title in self.client.list_tabs():
+            if title.startswith("worker-") and db.add_leased_tab(
+                    self.pool, self.spreadsheet_id, title, self.settings.worker_id, self.lease_seconds):
+                log.info("Adopted existing tab %s", title)
+                return title
+        return None
+
+    def new_tab(self) -> str:
+        while True:
+            tab = f"worker-{secrets.token_hex(3)}"
+            if db.add_leased_tab(self.pool, self.spreadsheet_id, tab, self.settings.worker_id, self.lease_seconds):
+                log.info("Using new tab %s", tab)
+                return tab
 
     def run_once(self) -> bool:
         """Process one job. Returns False if the queue was empty."""

@@ -146,6 +146,19 @@ def test_jobs_of_a_dead_worker_are_reclaimed(clean_db, tickers_file):
     assert rows(clean_db, "SELECT status, worker FROM jobs")[0] == {"status": "running", "worker": "alive"}
 
 
+def test_worker_adopts_tabs_left_from_a_reset_database(clean_db, tickers_file):
+    sheets = FakeSheets(loading_reads=0)
+    sheets.add_tab("worker-old111", rows=10)   # created before the database was reset
+    sheets.add_tab("My notes", rows=10)        # the user's own tab: never adopted
+    first = Worker(settings(tickers_file("AAPL"), worker_id="w1"), clean_db, sheets)
+    second = Worker(settings(tickers_file("AAPL"), worker_id="w2"), clean_db, sheets)
+    first.run_once()
+    second.run_once()
+    assert first.tab == "worker-old111"             # adopted
+    assert second.tab not in ("worker-old111", "My notes")  # already taken, so a new one
+    assert sorted(t for t in sheets.tabs if t.startswith("worker-")) == sorted([first.tab, second.tab])
+
+
 def test_released_tabs_are_reused(clean_db):
     db.add_leased_tab(clean_db, "sheet", "worker-a", "w1", 60)
     assert db.lease_tab(clean_db, "sheet", "w2", 60) is None  # still leased by w1
