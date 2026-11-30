@@ -34,7 +34,7 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
 
 <details>
   <ul>
-    <li><a href="https://www.python.org/">Python 3</a></li>
+    <li><a href="https://www.python.org/">Python 3.15</a></li>
     <li><a href="https://fastapi.tiangolo.com/">FastAPI</a></li>
     <li><a href="https://developers.google.com/sheets/api/quickstart/python">Sheets API</a></li>
     <li><a href="https://www.docker.com/">Docker</a></li>
@@ -49,11 +49,32 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
 
 <!-- Usage -->
 ## Usage
-1. Clone the <a href="https://github.com/andreihalici/googlefinance-api">googlefinance-api</a> repository locally. Once the repository is cloned, create a python virtual environment using the ```python3 -m venv .venv``` command and install the required dependencies using the ```make setup``` command.
-2. Follow the <a href="https://developers.google.com/sheets/api/quickstart/python">Python quickstart</a> instructions and enable the API, authorize the credentials (use included quickstart.py file), install the Google client libraries and test everything (as previously mentioned) using ```pip install -r requirements.txt ```.
-3. To run the freshly built container use the ```hypercorn app.main:app --reload``` command which will start the application locally (used for development/testing).
-4. Navigate to ``` http://localhost``` on port ```80``` and test the API.
+Requires Python 3.15 and <a href="https://docs.astral.sh/uv/">uv</a>.
+
+1. Clone the <a href="https://github.com/andreihalici/googlefinance-api">googlefinance-api</a> repository, then create a virtual environment and install the dependencies:
+   ```bash
+   git clone https://github.com/andreihalici/googlefinance-api.git
+   cd googlefinance-api
+   uv venv --python 3.15 .venv
+   source .venv/bin/activate
+   uv pip install -r requirements.txt
+   ```
+2. Follow the <a href="https://developers.google.com/sheets/api/quickstart/python">Python quickstart</a> to enable the Google Sheets and Google Drive APIs and create OAuth credentials for a desktop app. Save the downloaded file as ```credentials.json``` in the project root.
+3. Start the API locally:
+   ```bash
+   hypercorn app.main:app --reload
+   ```
+   On first start a browser window opens to sign in to Google. The resulting token is saved to ```token.json``` and reused on later starts.
+4. Open ```http://127.0.0.1:8000``` to try the API from its interactive docs.
   <img src="artifacts/localhost=realtime.png" alt="logo" width="auto" height="auto" />
+
+### Docker
+Run the API locally once first so ```token.json``` exists: the container can't open a browser to sign in. Then build and run the image, which serves the API on port 80:
+```bash
+docker build -t googlefinance-api .
+docker run -p 8080:80 googlefinance-api
+```
+The API is then available at ```http://localhost:8080```.
 
 <!-- OutofScope -->
 ## Out of Scope
