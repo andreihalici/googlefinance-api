@@ -1,7 +1,7 @@
 <div align="center">
 
   <img src="artifacts/stocks.jpeg" alt="logo" width="300" height="auto" />
-  <h1>Google Finance Stocks Info</h1>
+  <h1>googlefinance-api</h1>
   
   <p>
     Get realtime and historical securities information in JSON format from Google Finance using Python and the Google Sheets and Drive APIs. 
@@ -26,7 +26,7 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
 ### Screenshots
 
 <div align="center"> 
-  <img src="artifacts/google-finance-stocks-info-screenshot.png" alt="logo" width="auto" height="auto" />
+  <img src="artifacts/googlefinance-api-screenshot.png" alt="logo" width="auto" height="auto" />
 </div>
 
 <!-- TechStack -->
@@ -49,7 +49,7 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
 
 <!-- Usage -->
 ## Usage
-1. Clone the <a href="https://github.com/andreihalici/googlefinance-stocks-info">googlefinance-stocks-info</a> repository locally. Once the repository is cloned, create a python virtual environment using the ```python3 -m venv .venv``` command and install the required dependencies using the ```make setup``` command.
+1. Clone the <a href="https://github.com/andreihalici/googlefinance-api">googlefinance-api</a> repository locally. Once the repository is cloned, create a python virtual environment using the ```python3 -m venv .venv``` command and install the required dependencies using the ```make setup``` command.
 2. Follow the <a href="https://developers.google.com/sheets/api/quickstart/python">Python quickstart</a> instructions and enable the API, authorize the credentials (use included quickstart.py file), install the Google client libraries and test everything (as previously mentioned) using ```pip install -r requirements.txt ```.
 3. To run the freshly built container use the ```hypercorn app.main:app --reload``` command which will start the application locally (used for development/testing).
 4. Navigate to ``` http://localhost``` on port ```80``` and test the API.

@@ -43,7 +43,7 @@ if not creds or not creds.valid:
         token.write(creds.to_json())
 
 app = FastAPI(
-    title="googlefinance-stocks-info",
+    title="googlefinance-api",
     description="API which allows to pull realtime and historical data from Google Finance using Google Sheets API ",
     version="0.2",
     license_info={
