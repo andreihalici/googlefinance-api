@@ -4,5 +4,6 @@ coloredlogs==15.0.1
 fastapi==0.165.0
 google-api-python-client==2.202.0
 google-auth==2.63.1
-google-auth-oauthlib==1.5.0
 hypercorn==0.18.0
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
