@@ -19,3 +19,7 @@ Dockerfile
 compose*.yaml
 README.md
 artifacts
+tests
+docs
+requirements-dev.txt
+pytest.ini
