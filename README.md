@@ -8,6 +8,9 @@
   </p>
 </div>
 
+> [!NOTE]
+> Parts of this project, including code, tests and documentation, were generated with the help of [Claude](https://www.anthropic.com/claude), an AI assistant by Anthropic, and reviewed by the maintainer.
+
 <!-- Table of Contents -->
 # Table of Contents
 - [About the Project](#about-the-project)
