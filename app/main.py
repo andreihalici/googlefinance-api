@@ -74,7 +74,7 @@ def get_ticker_symbol_realtime_info(ticker_symbol: str):
 
         return json_object
 
-    except Exception as e:
+    except Exception:
         logging.error("Exception occurred", exc_info=True)
 
     finally:
@@ -107,7 +107,7 @@ def get_ticker_symbol_historical_info(ticker_symbol: str):
 
         return json_object
 
-    except Exception as e:
+    except Exception:
         logging.error("Exception occurred", exc_info=True)
 
     finally:

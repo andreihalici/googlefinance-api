@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 import logging
 
 from googleapiclient.discovery import build
@@ -7,12 +5,7 @@ from googleapiclient.errors import HttpError
 
 
 def create_spreadsheet(creds, title):
-    """
-    Creates the Sheet the user has access to.
-    Load pre-authorized user credentials from the environment.
-    TODO(developer) - See https://developers.google.com/identity
-    for guides on implementing OAuth2 for the application.
-    """
+    """Create a new spreadsheet and return its ID (or the HttpError on failure)."""
     # pylint: disable=maybe-no-member
     try:
         service = build('sheets', 'v4', credentials=creds)
@@ -33,12 +26,7 @@ def create_spreadsheet(creds, title):
         return error
 
 def delete_spreadsheet(creds, spreadsheetId):
-    """
-    Creates the Sheet the user has access to.
-    Load pre-authorized user credentials from the environment.
-    TODO(developer) - See https://developers.google.com/identity
-    for guides on implementing OAuth2 for the application.
-    """
+    """Delete the spreadsheet with the given ID from Google Drive."""
     # pylint: disable=maybe-no-member
     try:
         service = build('drive', 'v3', credentials=creds)
@@ -50,6 +38,7 @@ def delete_spreadsheet(creds, spreadsheetId):
         return error
 
 def update_from_csv(creds, spreadsheet_id, stock_symbol: str, CSV_TEMPLATE_FILE):
+    """Paste the CSV template into the first sheet, filled in with the stock symbol."""
     try:
         service = build('sheets', 'v4', credentials=creds)
 
@@ -83,12 +72,7 @@ def update_from_csv(creds, spreadsheet_id, stock_symbol: str, CSV_TEMPLATE_FILE)
         return error
 
 def get_values(creds, spreadsheet_id, range_name):
-    """
-    Creates the batch_update the user has access to.
-    Load pre-authorized user credentials from the environment.
-    TODO(developer) - See https://developers.google.com/identity
-    for guides on implementing OAuth2 for the application.
-        """
+    """Return the cell values in range_name from the spreadsheet."""
 
     # pylint: disable=maybe-no-member
     try:
