@@ -29,18 +29,18 @@ creds = None
 # created automatically when the authorization flow completes for the first
 # time.
 if os.path.exists(TOKEN_FILE):
-    creds = Credentials.from_authorized_user_file(TOKEN_FILE)
-    # If there are no (valid) credentials available, let the user log in.
-    if not creds or not creds.valid:
-        if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            flow = InstalledAppFlow.from_client_secrets_file(
-                CREDENTIALS_FILE)
-            creds = flow.run_local_server(port=0)
-            # Save the credentials for the next run
-            with open(TOKEN_FILE, 'w') as token:
-                token.write(creds.to_json())
+    creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+# If there are no (valid) credentials available, let the user log in.
+if not creds or not creds.valid:
+    if creds and creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    else:
+        flow = InstalledAppFlow.from_client_secrets_file(
+            CREDENTIALS_FILE, SCOPES)
+        creds = flow.run_local_server(port=0)
+    # Save the credentials for the next run
+    with open(TOKEN_FILE, 'w') as token:
+        token.write(creds.to_json())
 
 app = FastAPI(
     title="googlefinance-stocks-info",
@@ -60,6 +60,7 @@ async def docs_redirect():
 def get_ticker_symbol_realtime_info(ticker_symbol: str):
     CSV_TEMPLATE_FILE = os.getcwd() + str("/artifacts/GOOGLEFINANCE-StocksRealTime-TEMPLATE.csv")
 
+    spreadsheetId = None
     try:
         spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
 
@@ -77,13 +78,16 @@ def get_ticker_symbol_realtime_info(ticker_symbol: str):
         logging.error("Exception occurred", exc_info=True)
 
     finally:
-        api_functionality.delete_spreadsheet(creds, spreadsheetId)
-        logging.info("Deleted %s successfully", spreadsheetId)
+        # create_spreadsheet returns the HttpError instead of an ID on failure
+        if isinstance(spreadsheetId, str):
+            api_functionality.delete_spreadsheet(creds, spreadsheetId)
+            logging.info("Deleted %s successfully", spreadsheetId)
 
 @app.get("/stocks/historical/{ticker_symbol}")
 def get_ticker_symbol_historical_info(ticker_symbol: str):
     CSV_TEMPLATE_FILE = os.getcwd() + str("/artifacts/GOOGLEFINANCE-HistoricalMarketData-TEMPLATE.csv")
 
+    spreadsheetId = None
     try:
         spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
         logging.info("The generated spreadsheetId is: %s", spreadsheetId)
@@ -107,5 +111,7 @@ def get_ticker_symbol_historical_info(ticker_symbol: str):
         logging.error("Exception occurred", exc_info=True)
 
     finally:
-        api_functionality.delete_spreadsheet(creds, spreadsheetId)
-        logging.info("Deleted %s successfully", spreadsheetId)
+        # create_spreadsheet returns the HttpError instead of an ID on failure
+        if isinstance(spreadsheetId, str):
+            api_functionality.delete_spreadsheet(creds, spreadsheetId)
+            logging.info("Deleted %s successfully", spreadsheetId)
