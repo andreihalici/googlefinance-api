@@ -1,117 +1,132 @@
+"""HTTP API. Quotes are served from PostgreSQL (filled by the workers);
+only daily history is fetched from Google on demand."""
 import logging
-from pathlib import Path
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from typing import Annotated
 
-import coloredlogs
-from fastapi import FastAPI, HTTPException
-from fastapi import Path as PathParam
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from googleapiclient.errors import HttpError
+from pydantic import BaseModel, Field, create_model
 from starlette.responses import RedirectResponse
-from google_sheets import api_functionality
 
-# Use colorlogs
-coloredlogs.install()
+from app import db
+from app.collector import CalculationTimeout, UnknownTicker, collect_history
+from app.config import Settings
+from app.quotes import ATTRIBUTES, TICKER_PATTERN
+from app.runtime import GoogleNotConfigured, open_database, setup_logging, sheets_client
 
-# If modifying these scopes, delete the file token.json.
-SCOPES = [
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/spreadsheets"
-]
+log = logging.getLogger("api")
 
-# Resolve files from the project root, not the directory the server was started in.
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ARTIFACTS_DIR = PROJECT_ROOT / "artifacts"
-REALTIME_TEMPLATE = ARTIFACTS_DIR / "GOOGLEFINANCE-StocksRealTime-TEMPLATE.csv"
-HISTORICAL_TEMPLATE = ARTIFACTS_DIR / "GOOGLEFINANCE-HistoricalMarketData-TEMPLATE.csv"
+_TYPES = {"decimal": float, "int": int, "timestamp": datetime, "text": str}
 
-''' Generate required credentials to interact with Google Sheets API
-More information: https://cloud.google.com/docs/authentication/provide-credentials-adc
-'''
-TOKEN_FILE = PROJECT_ROOT / "token.json"
-CREDENTIALS_FILE = PROJECT_ROOT / "credentials.json"
+Quote = create_model(
+    "Quote",
+    ticker=(str, Field(description="Ticker symbol.")),
+    collected_at=(datetime, Field(description="When this snapshot was collected (start of the collection run).")),
+    **{name: (_TYPES[kind] | None, Field(None, description=description))
+       for name, kind, description in ATTRIBUTES},
+)
 
-creds = None
-# The file token.json stores the user's access and refresh tokens, and is
-# created automatically when the authorization flow completes for the first
-# time.
-if TOKEN_FILE.exists():
-    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
-# If there are no (valid) credentials available, let the user log in.
-if not creds or not creds.valid:
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    else:
-        flow = InstalledAppFlow.from_client_secrets_file(
-            str(CREDENTIALS_FILE), SCOPES)
-        creds = flow.run_local_server(port=0)
-    # Save the credentials for the next run
-    with open(TOKEN_FILE, 'w') as token:
-        token.write(creds.to_json())
+
+class HistoryDay(BaseModel):
+    date: date
+    open: float | None
+    high: float | None
+    low: float | None
+    close: float | None
+    volume: int | None
+
+
+Ticker = Annotated[str, Path(pattern=TICKER_PATTERN,
+                             description="Ticker symbol, optionally with an exchange prefix (e.g. NASDAQ:GOOG)")]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    setup_logging()
+    settings = Settings()
+    app.state.settings = settings
+    app.state.pool = open_database(settings)
+    try:
+        app.state.sheets = sheets_client(settings, app.state.pool)
+    except GoogleNotConfigured as error:
+        # Stored quotes still work; only /stocks/historical needs Google.
+        log.warning("%s; /stocks/historical is disabled", error)
+        app.state.sheets = None
+    yield
+    app.state.pool.close()
+
 
 app = FastAPI(
     title="googlefinance-api",
-    description="API which allows to pull realtime and historical data from Google Finance using Google Sheets API ",
-    version="0.2",
+    description="Realtime and historical securities data from Google Finance, collected through the Google Sheets API.",
+    version="0.3",
     license_info={
         "name": "GNU GENERAL PUBLIC LICENSE Version 3",
         "url": "https://www.gnu.org/licenses/gpl-3.0.en.html",
     },
+    lifespan=lifespan,
 )
 
-# Ticker symbols as Google Finance accepts them, e.g. AAPL, NASDAQ:GOOG, BRK.B, .DJI.
-# The symbol is pasted into a spreadsheet, so characters like commas, quotes and
-# "=" must be rejected to stop them from adding cells or formulas.
-TickerSymbol = PathParam(pattern=r"^[A-Za-z0-9.:_-]{1,30}$",
-                         description="Ticker symbol, optionally with an exchange prefix (e.g. NASDAQ:GOOG)")
 
-
-def fetch_sheet_values(ticker_symbol: str, template: Path, range_name: str) -> dict:
-    """Fill a temporary spreadsheet from the CSV template and return the values in range_name."""
-    spreadsheetId = None
-    try:
-        spreadsheetId = api_functionality.create_spreadsheet(creds, ticker_symbol)
-        logging.info("The generated spreadsheetId is: %s", spreadsheetId)
-
-        api_functionality.update_from_csv(creds, spreadsheetId, ticker_symbol, template)
-
-        return api_functionality.get_values(creds, spreadsheetId, range_name)
-
-    except HttpError as error:
-        logging.error("Google API request failed for %s", ticker_symbol, exc_info=True)
-        raise HTTPException(status_code=502,
-                            detail=f"Google API request failed: {error.reason}") from error
-
-    finally:
-        if spreadsheetId:
-            try:
-                api_functionality.delete_spreadsheet(creds, spreadsheetId)
-                logging.info("Deleted %s successfully", spreadsheetId)
-            except Exception:
-                # Don't let a failed cleanup replace the response or the original error.
-                logging.error("Could not delete spreadsheet %s", spreadsheetId, exc_info=True)
-
-
-@app.get("/")
+@app.get("/", include_in_schema=False)
 async def docs_redirect():
     return RedirectResponse(url='/docs')
 
-@app.get("/stocks/realtime/{ticker_symbol}")
-def get_ticker_symbol_realtime_info(ticker_symbol: str = TickerSymbol):
-    sheet_data = fetch_sheet_values(ticker_symbol, REALTIME_TEMPLATE, "A4:B22")
 
-    # Google Sheets leaves empty cells out of a row, so an attribute without
-    # a value comes back as a one-element row.
-    return {row[0]: row[1] if len(row) > 1 else None
-            for row in sheet_data.get('values', []) if row}
+@app.get("/stocks/realtime/{ticker_symbol}", response_model=Quote,
+         responses={404: {"description": "No quotes collected for this ticker yet"}})
+def get_realtime_quote(request: Request, ticker_symbol: Ticker):
+    """The most recent quote collected for a ticker."""
+    quote = db.latest_quote(request.app.state.pool, ticker_symbol.upper())
+    if not quote:
+        raise HTTPException(404, f"No quotes collected for {ticker_symbol.upper()} yet. "
+                                 "Is it listed in the tickers file?")
+    return quote
 
-@app.get("/stocks/historical/{ticker_symbol}")
-def get_ticker_symbol_historical_info(ticker_symbol: str = TickerSymbol):
-    sheet_data = fetch_sheet_values(ticker_symbol, HISTORICAL_TEMPLATE, "Sheet1")
 
-    # Cleanup some unused keys
-    for key in ['range', 'majorDimension']:
-        sheet_data.pop(key, None)
+@app.get("/stocks/snapshots/{ticker_symbol}", response_model=list[Quote])
+def get_ticker_snapshots(request: Request, ticker_symbol: Ticker,
+                         start: Annotated[datetime | None, Query(description="Earliest collection time (inclusive)")] = None,
+                         end: Annotated[datetime | None, Query(description="Latest collection time (exclusive)")] = None,
+                         limit: Annotated[int, Query(ge=1, le=10_000)] = 100):
+    """One ticker's collected quotes over time, newest first."""
+    return db.quotes_for_ticker(request.app.state.pool, ticker_symbol.upper(), start, end, limit)
 
-    return sheet_data
+
+@app.get("/snapshots", response_model=list[Quote])
+def get_snapshots(request: Request,
+                  start: Annotated[datetime, Query(description="Earliest collection time (inclusive), e.g. 2026-11-27")],
+                  end: Annotated[datetime | None, Query(description="Latest collection time (exclusive); defaults to start + 1 day")] = None,
+                  limit: Annotated[int, Query(ge=1, le=10_000)] = 1000,
+                  offset: Annotated[int, Query(ge=0)] = 0):
+    """Every ticker's collected quotes in a time range, newest first."""
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    end = end or start + timedelta(days=1)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    return db.quotes_between(request.app.state.pool, start, end, limit, offset)
+
+
+@app.get("/stocks/historical/{ticker_symbol}", response_model=list[HistoryDay],
+         responses={404: {"description": "Unknown ticker"},
+                    502: {"description": "Google API request failed"},
+                    503: {"description": "Google credentials not configured"},
+                    504: {"description": "Google took too long to calculate"}})
+def get_historical_info(request: Request, ticker_symbol: Ticker):
+    """Daily open, high, low, close and volume since the ticker was listed, fetched live from Google."""
+    sheets = request.app.state.sheets
+    if sheets is None:
+        raise HTTPException(503, "Google service account is not configured on this server")
+    ticker = ticker_symbol.upper()
+    try:
+        return collect_history(sheets, ticker, request.app.state.settings.calculation_timeout_seconds)
+    except UnknownTicker:
+        raise HTTPException(404, f"Google Finance has no history for {ticker}")
+    except CalculationTimeout as error:
+        raise HTTPException(504, str(error))
+    except HttpError as error:
+        log.error("Google API request failed for %s", ticker, exc_info=True)
+        raise HTTPException(502, f"Google API request failed: {error.reason}") from error
