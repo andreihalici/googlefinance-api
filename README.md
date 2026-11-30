@@ -1,32 +1,66 @@
 <div align="center">
 
-  <img src="artifacts/stocks.jpeg" alt="logo" width="300" height="auto" />
+  <img src="artifacts/logo.jpeg" alt="logo" width="300" height="auto" />
   <h1>googlefinance-api</h1>
-  
+
   <p>
-    Get realtime and historical securities information in JSON format from Google Finance using Python and the Google Sheets and Drive APIs. 
+    Get realtime and historical securities information in JSON format from Google Finance using Python and the Google Sheets and Drive APIs.
   </p>
 </div>
 
 <!-- Table of Contents -->
 # Table of Contents
 - [About the Project](#about-the-project)
+  * [How it works](#how-it-works)
   * [Screenshots](#screenshots)
   * [Tech Stack](#tech-stack)
-  * [Features](#features)
-- [Usage](#usage)
-- [Out of Scope](#OutofScope)
+  * [Endpoints](#endpoints)
+- [Setup](#setup)
+  * [1. Google service account and Drive folder](#1-google-service-account-and-drive-folder)
+  * [2. Development](#2-development)
+  * [3. Production](#3-production)
+  * [Configuration](#configuration)
+- [Out of Scope](#out-of-scope)
 - [Acknowledgements](#acknowledgements)
 
 <!-- About the Project -->
 ## About the Project
 Unfortunately the "Google Finance API (both the Portfolio API and the Finance Gadgets and Tools API)" were "<a href="https://groups.google.com/g/google-finance-apis">shut down</a> on October 20, 2012". Realtime and historical data can be retrieved though using the <a href="https://support.google.com/docs/answer/3093281?hl=en">=GOOGLEFINANCE()</a> function directly in Google Sheets.
 
+### How it works
+
+```
+                ┌──────────── PostgreSQL ────────────┐
+ scheduler ───► │ jobs        (batches of tickers)   │
+                │ quotes      (ticker, time, prices) │ ◄─── api (any number of containers)
+                │ rate_limit  (shared call budget)   │
+                └────────────────────────────────────┘
+                      ▲            ▲            ▲
+                  worker 1     worker 2     worker N     ← each reuses one spreadsheet
+                      └──────── Google Sheets API ─┘
+```
+
+- **Scheduler** (`app/scheduler.py`): every `SCHEDULE_INTERVAL_SECONDS` it splits the tickers in [config/tickers.txt](config/tickers.txt) into batches and queues one job per batch.
+- **Workers** (`app/worker.py`): each takes a job, writes one row of `GOOGLEFINANCE()` formulas per ticker into its spreadsheet, waits for Google to calculate them, and saves the results. A batch of 200 tickers costs about two Google API calls.
+- **API** (`app/main.py`): serves the stored quotes from PostgreSQL, so requests are fast and don't use Google quota. Only daily history is fetched from Google on demand.
+
+Run as many workers and API containers as you need; they coordinate only through PostgreSQL:
+- Jobs are claimed with `FOR UPDATE SKIP LOCKED`, so each batch goes to exactly one worker. A job whose worker dies is picked up again after `JOB_TIMEOUT_SECONDS`.
+- Every Google call by any container is counted in one per-minute budget (`GOOGLE_CALLS_PER_MINUTE`), so together they stay under Google's limit.
+
+Quotes are stored once and indexed both by ticker and by time, so both kinds of search are fast without duplicating data.
+
 <!-- Screenshots -->
 ### Screenshots
 
-<div align="center"> 
-  <img src="artifacts/googlefinance-api-screenshot.png" alt="logo" width="auto" height="auto" />
+<div align="center">
+  <img src="artifacts/screenshot-api-docs.png" alt="Interactive API docs listing the endpoints" width="auto" height="auto" />
+</div>
+
+Example response from `/stocks/realtime/TSLA` (sample data):
+
+<div align="center">
+  <img src="artifacts/screenshot-api-realtime.png" alt="Realtime quote response for TSLA" width="auto" height="auto" />
 </div>
 
 <!-- TechStack -->
@@ -36,54 +70,103 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
   <ul>
     <li><a href="https://www.python.org/">Python 3.15</a></li>
     <li><a href="https://fastapi.tiangolo.com/">FastAPI</a></li>
-    <li><a href="https://developers.google.com/sheets/api/quickstart/python">Sheets API</a></li>
-    <li><a href="https://www.docker.com/">Docker</a></li>
+    <li><a href="https://www.postgresql.org/">PostgreSQL</a> with <a href="https://www.psycopg.org/">psycopg</a></li>
+    <li><a href="https://developers.google.com/sheets/api">Google Sheets API</a> and <a href="https://developers.google.com/drive/api">Google Drive API</a></li>
+    <li><a href="https://docs.docker.com/compose/">Docker Compose</a></li>
   </ul>
 </details>
 
-<!-- Features -->
-### Features
+<!-- Endpoints -->
+### Endpoints
 
-- Given a stock symbol for realtime data it retrieves: price, priceopen, high, low, volume, marketcap, tradetime, datadelay, volumeavg, pe, eps, high52, low52, change, beta, changepct, closeyest, shares, and currency information.
-- Given a stock symbol for historical data it retrieves: open, close, high, low, and volume information.
+Interactive docs are at `/docs` on the API.
 
-<!-- Usage -->
-## Usage
-Requires Python 3.15 and <a href="https://docs.astral.sh/uv/">uv</a>.
+| Endpoint | Returns |
+|---|---|
+| `GET /stocks/realtime/{ticker}` | The latest collected quote: price, priceopen, high, low, volume, marketcap, tradetime, datadelay, volumeavg, pe, eps, high52, low52, change, beta, changepct, closeyest, shares and currency. |
+| `GET /stocks/snapshots/{ticker}?start=&end=&limit=` | One ticker's quotes over time, newest first. |
+| `GET /snapshots?start=&end=&limit=&offset=` | Every ticker's quotes in a time range, e.g. `?start=2026-11-27` for a whole day. |
+| `GET /stocks/historical/{ticker}` | Daily open, high, low, close and volume, fetched live from Google. |
 
-1. Clone the <a href="https://github.com/andreihalici/googlefinance-api">googlefinance-api</a> repository, then create a virtual environment and install the dependencies:
-   ```bash
-   git clone https://github.com/andreihalici/googlefinance-api.git
-   cd googlefinance-api
-   uv venv --python 3.15 .venv
-   source .venv/bin/activate
-   uv pip install -r requirements.txt
-   ```
-2. Follow the <a href="https://developers.google.com/sheets/api/quickstart/python">Python quickstart</a> to enable the Google Sheets and Google Drive APIs and create OAuth credentials for a desktop app. Save the downloaded file as ```credentials.json``` in the project root.
-3. Start the API locally:
-   ```bash
-   hypercorn app.main:app --reload
-   ```
-   On first start a browser window opens to sign in to Google. The resulting token is saved to ```token.json``` and reused on later starts.
-4. Open ```http://127.0.0.1:8000``` to try the API from its interactive docs.
-  <img src="artifacts/localhost=realtime.png" alt="logo" width="auto" height="auto" />
+Tickers use Google Finance symbols, optionally with an exchange prefix: `AAPL`, `NASDAQ:GOOG`, `BRK.B`.
 
-### Docker
-Run the API locally once first so ```token.json``` exists: the container can't open a browser to sign in. Then build and run the image, which serves the API on port 80:
+<!-- Setup -->
+## Setup
+
+Development and production run the same containers. The only difference is the database: development starts a local PostgreSQL, while production connects to your shared server. You switch between them by choosing which example `.env` file to copy.
+
+### 1. Google service account and Drive folder
+
+1. In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, enable the **Google Sheets API** and **Google Drive API** for your project.
+2. Create a **service account**, add a JSON key, and save it as `service-account.json` in the project root. It is git-ignored and never copied into the Docker image.
+3. In Google Drive, create a folder (e.g. `googlefinance-api`) and **share it with the service account's email** (the `client_email` in the key) as **Editor**.
+4. Copy the folder's ID, the last part of its URL (`https://drive.google.com/drive/folders/<ID>`), for `GOOGLE_DRIVE_FOLDER_ID` below.
+
+Every spreadsheet the app creates goes into that folder, so everything stays in one place instead of loose in My Drive. The app checks at startup that it can reach the folder.
+
+### 2. Development
+
+Requires Docker with Compose. To start PostgreSQL, the API, a worker and the scheduler:
+
 ```bash
-docker build -t googlefinance-api .
-docker run -p 8080:80 googlefinance-api
+git clone https://github.com/andreihalici/googlefinance-api.git
+cd googlefinance-api
+cp .env.development.example .env     # then set GOOGLE_DRIVE_FOLDER_ID
+docker compose up --build
 ```
-The API is then available at ```http://localhost:8080```.
 
-<!-- OutofScope -->
+The API is at http://localhost:8080. The first collection run starts within `SCHEDULE_INTERVAL_SECONDS`; to queue one immediately, run `docker compose exec scheduler python -m app.scheduler --once`.
+
+**Running the Python code directly** (for debugging), with only the database in Docker. This needs Python 3.15 and <a href="https://docs.astral.sh/uv/">uv</a>:
+
+```bash
+docker compose up -d db
+uv venv --python 3.15 .venv && uv pip install -r requirements.txt
+uv run --env-file .env hypercorn app.main:app --reload   # API on http://127.0.0.1:8000
+uv run --env-file .env python -m app.worker
+uv run --env-file .env python -m app.scheduler
+```
+
+### 3. Production
+
+Use a shared PostgreSQL server, for example Cloud SQL, Amazon RDS or your own. Create an empty database for the app; the tables are created automatically on first start.
+
+```bash
+cp .env.production.example .env      # set DATABASE_URL and GOOGLE_DRIVE_FOLDER_ID
+docker compose up -d --build
+docker compose up -d --scale worker=4    # more workers, same Google budget
+```
+
+With `COMPOSE_FILE=compose.yaml` the local database is not started, and every container connects to `DATABASE_URL`. The same image runs on Kubernetes or a managed container service; give each container the same environment variables and mount the service account key at `GOOGLE_APPLICATION_CREDENTIALS`.
+
+### Configuration
+
+All settings are environment variables, set in `.env` (see [app/config.py](app/config.py)).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | — | PostgreSQL connection string. Add `?sslmode=require` for remote servers. |
+| `GOOGLE_DRIVE_FOLDER_ID` | — | Drive folder that holds all spreadsheets (required). |
+| `GOOGLE_SERVICE_ACCOUNT_FILE` | `./service-account.json` | Key file mounted into the containers. |
+| `GOOGLE_CALLS_PER_MINUTE` | `50` | Google API calls per minute for **all containers together**. Google allows about 60 per minute per user; ask Google for a higher quota before raising this. |
+| `WORKERS` | `2` | Number of worker containers. |
+| `BATCH_SIZE` | `200` | Tickers per spreadsheet batch. |
+| `SCHEDULE_INTERVAL_SECONDS` | `900` | How often a collection run starts. |
+| `CALCULATION_TIMEOUT_SECONDS` | `180` | How long Google may take to calculate a batch before it's retried. |
+| `JOB_TIMEOUT_SECONDS` | `900` | After this, a running job is assumed abandoned and given to another worker. |
+| `MAX_ATTEMPTS` | `3` | Attempts per job before it's marked failed. |
+
+The tickers to collect are listed in [config/tickers.txt](config/tickers.txt). The containers read that file from the host, so changes apply from the next run without rebuilding.
+
+<!-- Out of Scope -->
 ## Out of Scope
 While the API works as intended, for a production ready API please consider adding:
 
 - <a href="https://fastapi.tiangolo.com/deployment/https/">HTTPS</a> support.
-- <a href="https://fastapi.tiangolo.com/tutorial/testing/">Testing</a> for existing endpoints.
-- Setting up rate limiting and <a href="https://fastapi.tiangolo.com/tutorial/security"> security</a>.
-- Setting up logging, monitoring or tracing (using your favorite platform/tools).
+- <a href="https://fastapi.tiangolo.com/tutorial/testing/">Automated tests</a> for the API, workers and scheduler.
+- Authentication and request rate limiting for API clients (see <a href="https://fastapi.tiangolo.com/tutorial/security">FastAPI security</a>).
+- Monitoring or tracing (using your favorite platform/tools).
+- `GOOGLEFINANCE()` data can be delayed by up to 20 minutes and isn't guaranteed by Google for heavy automated use; for critical uses consider a paid market-data API.
 
 <!-- Acknowledgements -->
 ## Acknowledgements
