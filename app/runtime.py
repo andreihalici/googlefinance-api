@@ -31,6 +31,12 @@ def sheets_client(settings, pool) -> SheetsClient:
     All spreadsheets go into one Drive folder (GOOGLE_DRIVE_FOLDER_ID), so they
     stay in one place you can see, instead of the service account's own Drive.
     """
+    if settings.google_credentials_file.is_dir():
+        # Some container runtimes create an empty directory when the key file to mount is missing.
+        raise GoogleNotConfigured(
+            f"{settings.google_credentials_file} is a directory, not a key file. Put the service "
+            "account key at GOOGLE_SERVICE_ACCOUNT_FILE (default ./service-account.json); if an "
+            "empty service-account.json directory was created there, delete it first")
     if not settings.google_credentials_file.is_file():
         raise GoogleNotConfigured(
             f"Google service account key not found at {settings.google_credentials_file}; "

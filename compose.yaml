@@ -10,7 +10,7 @@ x-app: &app
   environment:
     DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
     GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_service_account
-    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:?set GOOGLE_DRIVE_FOLDER_ID in .env}
+    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:-}   # required by api/worker; checked at startup
     GOOGLE_CALLS_PER_MINUTE: ${GOOGLE_CALLS_PER_MINUTE:-50}
     BATCH_SIZE: ${BATCH_SIZE:-200}
     SCHEDULE_INTERVAL_SECONDS: ${SCHEDULE_INTERVAL_SECONDS:-900}
@@ -18,10 +18,19 @@ x-app: &app
     JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
     MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
   volumes:
-    # :z lets containers read the files on SELinux hosts (Fedora, RHEL); ignored elsewhere.
-    - ./config:/code/config:ro,z
-    # The key is mounted at runtime, never copied into the image.
-    - ${GOOGLE_SERVICE_ACCOUNT_FILE:-./service-account.json}:/run/secrets/google_service_account:ro,z
+    # selinux: z lets containers read the files on SELinux hosts (Fedora, RHEL); ignored elsewhere.
+    - type: bind
+      source: ./config
+      target: /code/config
+      read_only: true
+      bind: {selinux: z}
+    # The key is mounted at runtime, never copied into the image. If the file is
+    # missing, Compose reports an error instead of creating an empty directory.
+    - type: bind
+      source: ${GOOGLE_SERVICE_ACCOUNT_FILE:-./service-account.json}
+      target: /run/secrets/google_service_account
+      read_only: true
+      bind: {selinux: z, create_host_path: false}
 
 services:
   api:
