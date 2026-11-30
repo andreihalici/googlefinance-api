@@ -1,14 +1,12 @@
-"""Startup checks and the Drive folder setup."""
-import threading
+"""Startup checks for the Google setup."""
+from unittest import mock
 
 import pytest
+from googleapiclient.errors import HttpError
 
-from app import db
 from app.config import Settings
-from app.runtime import FOLDER_STATE_KEY, GoogleNotConfigured, resolve_drive_folder, sheets_client
-from tests.fakes import FakeSheets
-
-ME = ("me@example.com",)
+from app.runtime import GoogleNotConfigured, sheets_client
+from google_sheets.client import SheetsClient
 
 
 # --- Checks that fail before any database or Google call ---------------------------
@@ -25,110 +23,73 @@ def test_key_path_that_is_a_directory(tmp_path):
         sheets_client(Settings(google_credentials_file=tmp_path / "service-account.json"), pool=None)
 
 
-def test_needs_someone_to_share_the_folder_with(tmp_path):
+def test_spreadsheet_id_is_required(tmp_path):
     key = tmp_path / "key.json"
     key.write_text("{}")
-    with pytest.raises(GoogleNotConfigured, match="GOOGLE_DRIVE_SHARE_WITH"):
-        sheets_client(Settings(google_credentials_file=key, google_drive_folder_id=None,
-                               google_drive_share_with=()), pool=None)
+    with pytest.raises(GoogleNotConfigured, match="GOOGLE_SPREADSHEET_ID is not set"):
+        sheets_client(Settings(google_credentials_file=key, google_spreadsheet_id=None), pool=None)
 
 
 def test_invalid_key_file(tmp_path):
     key = tmp_path / "key.json"
     key.write_text("{}")
     with pytest.raises(GoogleNotConfigured, match="not a valid service account key"):
-        sheets_client(Settings(google_credentials_file=key, google_drive_share_with=ME), pool=None)
+        sheets_client(Settings(google_credentials_file=key, google_spreadsheet_id="sheet"), pool=None)
 
 
-# --- Finding or creating the folder ---------------------------------------------------
+# --- The real client's spreadsheet calls (Google mocked) --------------------------------
 
-def drive_settings(**overrides):
-    return Settings(**{"google_drive_folder_id": None, "google_drive_share_with": ME, **overrides})
-
-
-def test_first_start_creates_and_shares_the_folder(clean_db):
-    drive = FakeSheets()
-    folder_id = resolve_drive_folder(drive, clean_db, drive_settings())
-    folder = drive.folders[folder_id]
-    assert folder["name"] == "googlefinance-api" and folder["owned"]
-    assert folder["shared_with"] == {"me@example.com"}
-    assert drive.folder_id == folder_id
-    assert db.get_state(clean_db, FOLDER_STATE_KEY) == folder_id
+def client_with(spreadsheets):
+    client = SheetsClient(credentials=mock.Mock(service_account_email="app@demo.iam.gserviceaccount.com"),
+                          spreadsheet_id="sheet")
+    return client, mock.patch.object(client, "_spreadsheets", return_value=spreadsheets)
 
 
-def test_containers_starting_together_create_one_folder(clean_db):
-    drive = FakeSheets()  # one Drive, seen by every container
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(
-        resolve_drive_folder(drive, clean_db, drive_settings()))) for _ in range(6)]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    owned = [fid for fid, f in drive.folders.items() if f["owned"]]
-    assert len(owned) == 1 and set(results) == set(owned)
+@pytest.mark.parametrize("status", [403, 404])
+def test_spreadsheet_not_shared_names_the_email_to_share_with(status):
+    spreadsheets = mock.MagicMock()
+    spreadsheets.get.return_value.execute.side_effect = HttpError(mock.Mock(status=status, reason="x"), b"")
+    client, patch = client_with(spreadsheets)
+    with patch, pytest.raises(ValueError, match="app@demo.iam.gserviceaccount.com"):
+        client.check_spreadsheet()
 
 
-def test_later_starts_reuse_the_folder(clean_db):
-    drive = FakeSheets()
-    first = resolve_drive_folder(drive, clean_db, drive_settings())
-    assert resolve_drive_folder(drive, clean_db, drive_settings()) == first
-    assert len([f for f in drive.folders.values() if f["owned"]]) == 1
+def test_ensure_tab_adds_a_missing_tab_and_grows_a_small_one():
+    spreadsheets = mock.MagicMock()
+    spreadsheets.get.return_value.execute.return_value = {"sheets": [
+        {"properties": {"sheetId": 0, "title": "Sheet1", "gridProperties": {"rowCount": 1000, "columnCount": 26}}},
+        {"properties": {"sheetId": 5, "title": "worker-a", "gridProperties": {"rowCount": 100, "columnCount": 26}}},
+    ]}
+    spreadsheets.batchUpdate.return_value.execute.return_value = {
+        "replies": [{"addSheet": {"properties": {"sheetId": 9}}}]}
+    client, patch = client_with(spreadsheets)
+    with patch:
+        client.ensure_tab("worker-b", rows=200)   # missing: added
+        client.ensure_tab("worker-a", rows=200)   # too small: grown
+        client.ensure_tab("Sheet1", rows=200)     # big enough: left alone
+    requests = [c.kwargs["body"]["requests"][0] for c in spreadsheets.batchUpdate.call_args_list]
+    assert len(requests) == 2
+    assert requests[0]["addSheet"]["properties"]["title"] == "worker-b"
+    assert requests[1]["updateSheetProperties"]["properties"] == {
+        "sheetId": 5, "gridProperties": {"rowCount": 200, "columnCount": 26,
+                                         "frozenRowCount": 0, "frozenColumnCount": 0}}
 
 
-def test_existing_folder_with_the_name_is_reused(clean_db):
-    # e.g. the database was reset, but the folder from an earlier setup is still in Drive
-    drive = FakeSheets()
-    drive.folders["old"] = {"name": "googlefinance-api", "owned": True, "shared_with": set()}
-    assert resolve_drive_folder(drive, clean_db, drive_settings()) == "old"
+def test_ensure_tab_freezes_the_header_of_an_existing_tab():
+    spreadsheets = mock.MagicMock()
+    spreadsheets.get.return_value.execute.return_value = {"sheets": [
+        {"properties": {"sheetId": 5, "title": "worker-a", "gridProperties": {"rowCount": 201, "columnCount": 20}}}]}
+    client, patch = client_with(spreadsheets)
+    with patch:
+        client.ensure_tab("worker-a", rows=201, columns=20, frozen_rows=1, frozen_columns=1)
+    grid = spreadsheets.batchUpdate.call_args.kwargs["body"]["requests"][0]["updateSheetProperties"]["properties"]["gridProperties"]
+    assert grid["frozenRowCount"] == 1 and grid["frozenColumnCount"] == 1
 
 
-def test_deleted_folder_is_replaced(clean_db):
-    drive = FakeSheets()
-    first = resolve_drive_folder(drive, clean_db, drive_settings())
-    del drive.folders[first]  # someone deleted it in Drive
-    second = resolve_drive_folder(drive, clean_db, drive_settings())
-    assert second != first and second in drive.folders
-    assert db.get_state(clean_db, FOLDER_STATE_KEY) == second
-
-
-def test_new_people_are_added_to_the_share(clean_db):
-    drive = FakeSheets()
-    folder_id = resolve_drive_folder(drive, clean_db, drive_settings())
-    resolve_drive_folder(drive, clean_db, drive_settings(google_drive_share_with=ME + ("Teammate@Example.com",)))
-    assert drive.folders[folder_id]["shared_with"] == {"me@example.com", "teammate@example.com"}
-
-
-def test_configured_folder_id_is_used_as_is(clean_db):
-    drive = FakeSheets()
-    assert resolve_drive_folder(drive, clean_db, drive_settings(google_drive_folder_id="test-folder")) == "test-folder"
-    assert not [f for f in drive.folders.values() if f["owned"]]  # nothing created
-
-
-def test_configured_folder_id_that_is_missing(clean_db):
-    with pytest.raises(ValueError, match="not found"):
-        resolve_drive_folder(FakeSheets(), clean_db, drive_settings(google_drive_folder_id="nope"))
-
-
-# --- The real client's Drive calls (Google mocked) --------------------------------------
-
-def test_client_folder_calls():
-    from unittest import mock
-    from google_sheets.client import SheetsClient
-
-    client = SheetsClient(credentials=None)
-    drive = mock.MagicMock()
-    files, permissions = drive.files.return_value, drive.permissions.return_value
-    files.list.return_value.execute.return_value = {"files": [{"id": "f1"}]}
-    files.create.return_value.execute.return_value = {"id": "new"}
-    permissions.list.return_value.execute.return_value = {"permissions": [{"emailAddress": "Me@Example.com"}]}
-
-    with mock.patch.object(client, "_drive", return_value=drive):
-        assert client.find_own_folder("it's mine") == "f1"
-        assert client.create_folder("googlefinance-api") == "new"
-        assert client.share_folder("new", ["me@example.com", "teammate@example.com"]) == ["teammate@example.com"]
-
-    query = files.list.call_args.kwargs["q"]
-    assert "name = 'it\\'s mine'" in query and "'me' in owners" in query and "trashed = false" in query
-    assert files.create.call_args.kwargs["body"]["mimeType"] == "application/vnd.google-apps.folder"
-    permissions.create.assert_called_once()  # only the person without access is added
-    assert permissions.create.call_args.kwargs["body"] == {
-        "type": "user", "role": "writer", "emailAddress": "teammate@example.com"}
+def test_ranges_quote_the_tab_name():
+    spreadsheets = mock.MagicMock()
+    client, patch = client_with(spreadsheets)
+    from google_sheets.client import a1_range
+    with patch:
+        client.write(a1_range("worker-a", "A1:S200"), [["x"]])
+    assert spreadsheets.values.return_value.update.call_args.kwargs["range"] == "'worker-a'!A1:S200"

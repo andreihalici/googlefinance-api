@@ -1,14 +1,16 @@
 """Worker: takes batches of tickers from the job queue and collects their quotes.
 
 Run as many workers as you like (docker compose up --scale worker=N); they
-coordinate through PostgreSQL. Each worker leases one reusable spreadsheet.
+coordinate through PostgreSQL. Each worker leases one reusable tab in the
+app's spreadsheet.
 """
 import logging
+import secrets
 import signal
 import threading
 
 from app import db
-from app.collector import collect_batch
+from app.collector import BATCH_COLUMNS, batch_tab_rows, collect_batch
 from app.config import Settings
 from app.runtime import open_database, setup_logging, sheets_client
 
@@ -23,26 +25,37 @@ class Worker:
         self.pool = pool
         self.client = client
         self.stop = threading.Event()
-        self.spreadsheet_id = None
+        self.tab = None
+        self.tab_checked = False
         # The lease outlives the longest job, so it can only expire if this worker dies.
         self.lease_seconds = settings.job_timeout_seconds + 60
 
-    def lease_spreadsheet(self) -> str:
-        spreadsheet_id = db.lease_sheet(self.pool, self.settings.worker_id, self.lease_seconds)
-        if spreadsheet_id:
-            log.info("Reusing spreadsheet %s", spreadsheet_id)
-            return spreadsheet_id
-        spreadsheet_id = self.client.create_spreadsheet("googlefinance-api worker")
-        db.add_leased_sheet(self.pool, spreadsheet_id, self.settings.worker_id, self.lease_seconds)
-        log.info("Created spreadsheet %s", spreadsheet_id)
-        return spreadsheet_id
+    @property
+    def spreadsheet_id(self) -> str:
+        return self.client.spreadsheet_id
+
+    def lease_tab(self) -> str:
+        tab = db.lease_tab(self.pool, self.spreadsheet_id, self.settings.worker_id, self.lease_seconds)
+        if tab:
+            log.info("Reusing tab %s", tab)
+        else:
+            tab = f"worker-{secrets.token_hex(3)}"
+            db.add_leased_tab(self.pool, self.spreadsheet_id, tab, self.settings.worker_id, self.lease_seconds)
+            log.info("Using new tab %s", tab)
+        self.tab_checked = False
+        return tab
 
     def run_once(self) -> bool:
         """Process one job. Returns False if the queue was empty."""
         s = self.settings
-        if not self.spreadsheet_id or not db.renew_sheet(self.pool, self.spreadsheet_id, s.worker_id,
-                                                         self.lease_seconds):
-            self.spreadsheet_id = self.lease_spreadsheet()
+        if not self.tab or not db.renew_tab(self.pool, self.spreadsheet_id, self.tab, s.worker_id,
+                                            self.lease_seconds):
+            self.tab = self.lease_tab()
+        if not self.tab_checked:
+            # Creates the tab if it's new, or if someone deleted it in the spreadsheet.
+            self.client.ensure_tab(self.tab, rows=batch_tab_rows(s.batch_size), columns=BATCH_COLUMNS,
+                                   frozen_rows=1, frozen_columns=1)
+            self.tab_checked = True
 
         job = db.claim_job(self.pool, s.worker_id, s.job_timeout_seconds, s.max_attempts)
         if not job:
@@ -50,7 +63,7 @@ class Worker:
         log.info("Job %s: %d tickers for run %s (attempt %d)",
                  job["id"], len(job["tickers"]), job["run_at"], job["attempts"])
         try:
-            quotes = collect_batch(self.client, self.spreadsheet_id, job["tickers"],
+            quotes = collect_batch(self.client, self.tab, job["tickers"],
                                    s.batch_size, s.calculation_timeout_seconds)
             db.save_quotes(self.pool, job["run_at"], quotes)
             db.finish_job(self.pool, job["id"], s.worker_id)
@@ -58,6 +71,7 @@ class Worker:
         except Exception as error:
             log.error("Job %s failed", job["id"], exc_info=True)
             db.fail_job(self.pool, job["id"], s.worker_id, f"{type(error).__name__}: {error}", s.max_attempts)
+            self.tab_checked = False  # the tab may have been deleted; check before the next job
         return True
 
     def run(self) -> None:
@@ -72,8 +86,8 @@ class Worker:
                     log.error("Worker loop error", exc_info=True)
                     self.stop.wait(IDLE_SECONDS)
         finally:
-            if self.spreadsheet_id:
-                db.release_sheet(self.pool, self.spreadsheet_id, self.settings.worker_id)
+            if self.tab:
+                db.release_tab(self.pool, self.spreadsheet_id, self.tab, self.settings.worker_id)
             log.info("Worker %s stopped", self.settings.worker_id)
 
 

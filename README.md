@@ -4,7 +4,7 @@
   <h1>googlefinance-api</h1>
 
   <p>
-    Get realtime and historical securities information in JSON format from Google Finance using Python and the Google Sheets and Drive APIs.
+    Get realtime and historical securities information in JSON format from Google Finance using Python and the Google Sheets API.
   </p>
 </div>
 
@@ -19,7 +19,7 @@
   * [Tech Stack](#tech-stack)
   * [Endpoints](#endpoints)
 - [Setup](#setup)
-  * [1. Google service account and Drive folder](#1-google-service-account-and-drive-folder)
+  * [1. Google service account and spreadsheet](#1-google-service-account-and-spreadsheet)
   * [2. Development](#2-development)
   * [3. Production](#3-production)
   * [Configuration](#configuration)
@@ -40,12 +40,12 @@ Unfortunately the "Google Finance API (both the Portfolio API and the Finance Ga
                 │ rate_limit  (shared call budget)   │
                 └────────────────────────────────────┘
                       ▲            ▲            ▲
-                  worker 1     worker 2     worker N     ← each reuses one spreadsheet
+                  worker 1     worker 2     worker N     ← each uses its own tab
                       └──────── Google Sheets API ─┘
 ```
 
 - **Scheduler** (`app/scheduler.py`): every `SCHEDULE_INTERVAL_SECONDS` it splits the tickers in [config/tickers.txt](config/tickers.txt) into batches and queues one job per batch.
-- **Workers** (`app/worker.py`): each takes a job, writes one row of `GOOGLEFINANCE()` formulas per ticker into its spreadsheet, waits for Google to calculate them, and saves the results. A batch of 200 tickers costs about two Google API calls.
+- **Workers** (`app/worker.py`): each takes a job, writes one row of `GOOGLEFINANCE()` formulas per ticker into its tab of the app's spreadsheet, waits for Google to calculate them, and saves the results. A batch of 200 tickers costs about two Google API calls.
 - **API** (`app/main.py`): serves the stored quotes from PostgreSQL, so requests are fast and don't use Google quota. Only daily history is fetched from Google on demand.
 
 Run as many workers and API containers as you need; they coordinate only through PostgreSQL:
@@ -77,7 +77,7 @@ Example response from `/stocks/realtime/TSLA` (sample data):
     <li><a href="https://www.python.org/">Python 3.15</a></li>
     <li><a href="https://fastapi.tiangolo.com/">FastAPI</a></li>
     <li><a href="https://www.postgresql.org/">PostgreSQL</a> with <a href="https://www.psycopg.org/">psycopg</a></li>
-    <li><a href="https://developers.google.com/sheets/api">Google Sheets API</a> and <a href="https://developers.google.com/drive/api">Google Drive API</a></li>
+    <li><a href="https://developers.google.com/sheets/api">Google Sheets API</a></li>
     <li><a href="https://docs.docker.com/compose/">Docker Compose</a></li>
   </ul>
 </details>
@@ -101,15 +101,14 @@ Tickers use Google Finance symbols, optionally with an exchange prefix: `AAPL`, 
 
 Development and production run the same containers. The only difference is the database: development starts a local PostgreSQL, while production connects to your shared server. You switch between them by choosing which example `.env` file to copy.
 
-### 1. Google service account and Drive folder
+### 1. Google service account and spreadsheet
 
-1. In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, enable the **Google Sheets API** and **Google Drive API** for your project.
-2. Create a **service account** with **no roles**, add a JSON key, and save it as `service-account.json` in the project root (then `chmod 600 service-account.json`). It is git-ignored and never copied into the Docker image. No billing account is needed.
-3. Set `GOOGLE_DRIVE_SHARE_WITH` in `.env` (below) to your Google account email.
+1. In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, enable the **Google Sheets API** for your project. No billing account is needed.
+2. Create a **service account** with **no roles**, add a JSON key, and save it as `service-account.json` in the project root (then `chmod 600 service-account.json`). It is git-ignored and never copied into the Docker image.
+3. In Google Sheets, create an empty spreadsheet (e.g. `googlefinance-api`) and **share it with the service account's email** (the `client_email` in the key) as **Editor**.
+4. Copy the spreadsheet's ID from its URL, `docs.google.com/spreadsheets/d/<ID>/edit`, into `GOOGLE_SPREADSHEET_ID` in `.env` (below).
 
-On first start the app creates a `googlefinance-api` folder in Google Drive, puts every spreadsheet in it, and shares it with you as Editor. It appears under **Shared with me**; to see it in My Drive too, right-click it and choose **Organize → Add shortcut**. The folder belongs to the service account (that's who creates the spreadsheets), and the app reuses it on every start.
-
-To use a folder you already have instead, for example in a shared drive, share it with the service account's email (the `client_email` in the key) as Editor and set `GOOGLE_DRIVE_FOLDER_ID` to its ID, the last part of its URL.
+The app works only inside that spreadsheet: each worker uses its own tab (`worker-…`), and history requests use temporary tabs (`history-…`) that are removed afterwards. Your other tabs are never touched. The spreadsheet belongs to you, which Google requires: service accounts can't own files in Drive.
 
 **Keeping credentials out of git.** `.env`, `service-account.json` and any other key file in the project root are git-ignored. As a second layer, turn on the pre-commit check once per clone:
 
@@ -119,7 +118,7 @@ git config core.hooksPath .githooks
 
 It blocks any commit that contains a private key, a service account key, a Google token or API key, or a database URL with a real password, whatever the file is named. The same check runs on GitHub for every push (`.github/workflows/check-secrets.yml`). To check the whole repository by hand, run `scripts/check-secrets.sh --all`.
 
-**Security.** The app never signs in as you, and the service account can't reach your Gmail or Drive, only its own folder. See [docs/security.md](docs/security.md) for what it can access, how to protect the key, and the Google Cloud settings to use.
+**Security.** The app never signs in as you, and the service account can't reach your Gmail or Drive, only the one spreadsheet you share with it. See [docs/security.md](docs/security.md) for what it can access, how to protect the key, and the Google Cloud settings to use.
 
 ### 2. Development
 
@@ -128,7 +127,7 @@ Requires Docker with Compose. To start PostgreSQL, the API, a worker and the sch
 ```bash
 git clone https://github.com/andreihalici/googlefinance-api.git
 cd googlefinance-api
-cp .env.development.example .env     # then set GOOGLE_DRIVE_SHARE_WITH
+cp .env.development.example .env     # then set GOOGLE_SPREADSHEET_ID
 docker compose up --build
 ```
 
@@ -149,7 +148,7 @@ uv run --env-file .env python -m app.scheduler
 Use a shared PostgreSQL server, for example Cloud SQL, Amazon RDS or your own. Create an empty database for the app; the tables are created automatically on first start.
 
 ```bash
-cp .env.production.example .env      # set DATABASE_URL and GOOGLE_DRIVE_SHARE_WITH
+cp .env.production.example .env      # set DATABASE_URL and GOOGLE_SPREADSHEET_ID
 docker compose up -d --build
 docker compose up -d --scale worker=4    # more workers, same Google budget
 ```
@@ -163,14 +162,12 @@ All settings are environment variables, set in `.env` (see [app/config.py](app/c
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | — | PostgreSQL connection string. Add `?sslmode=require` for remote servers. |
-| `GOOGLE_DRIVE_SHARE_WITH` | — | Your Google email (comma-separate several). The app's Drive folder is shared with these people. |
-| `GOOGLE_DRIVE_FOLDER_NAME` | `googlefinance-api` | Name of the Drive folder the app creates. |
-| `GOOGLE_DRIVE_FOLDER_ID` | — | Optional: use this existing folder instead of creating one. |
+| `GOOGLE_SPREADSHEET_ID` | — | The spreadsheet the app works in, shared with the service account as Editor (required). |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | `./service-account.json` | Key file mounted into the containers. |
 | `GOOGLE_CALLS_PER_MINUTE` | `50` | Google API calls per minute for **all containers together**. Google allows about 60 per minute per user; ask Google for a higher quota before raising this. |
 | `API_BIND` | `127.0.0.1` | Network address the API is published on. Only set `0.0.0.0` behind an HTTPS proxy with authentication. |
 | `WORKERS` | `2` | Number of worker containers. |
-| `BATCH_SIZE` | `200` | Tickers per spreadsheet batch. |
+| `BATCH_SIZE` | `200` | Tickers per batch (rows in a worker's tab). |
 | `SCHEDULE_INTERVAL_SECONDS` | `900` | How often a collection run starts. |
 | `CALCULATION_TIMEOUT_SECONDS` | `180` | How long Google may take to calculate a batch before it's retried. |
 | `JOB_TIMEOUT_SECONDS` | `900` | After this, a running job is assumed abandoned and given to another worker. |

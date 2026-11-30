@@ -9,12 +9,9 @@ from google_sheets.client import SheetsClient
 
 log = logging.getLogger(__name__)
 
-FOLDER_STATE_KEY = "drive_folder_id"
-_FOLDER_LOCK = 72_311_002  # serializes folder creation across containers
-
 
 class GoogleNotConfigured(Exception):
-    """The service account key or the Drive folder is missing or unusable."""
+    """The service account key or the spreadsheet is missing or unusable."""
 
 
 def setup_logging() -> None:
@@ -40,68 +37,28 @@ def _check_settings(settings) -> None:
     if not key.is_file():
         raise GoogleNotConfigured(
             f"Google service account key not found at {key}; set GOOGLE_APPLICATION_CREDENTIALS")
-    if not settings.google_drive_folder_id and not settings.google_drive_share_with:
+    if not settings.google_spreadsheet_id:
         raise GoogleNotConfigured(
-            "Set GOOGLE_DRIVE_SHARE_WITH to your Google account email: the app creates a "
-            f"{settings.google_drive_folder_name!r} Drive folder and shares it with you. "
-            "(Or set GOOGLE_DRIVE_FOLDER_ID to use an existing folder.)")
-
-
-def resolve_drive_folder(client, pool, settings) -> str:
-    """Return the ID of the folder for all spreadsheets, creating and sharing it if needed.
-
-    Several containers may start at once, so the lookup runs under a database
-    lock and the folder ID is remembered in the database: exactly one folder
-    is created, however many containers there are.
-    """
-    if settings.google_drive_folder_id:
-        client.folder_id = settings.google_drive_folder_id
-        client.check_folder()
-        return client.folder_id
-
-    with db.advisory_lock(pool, _FOLDER_LOCK):
-        folder_id = db.get_state(pool, FOLDER_STATE_KEY)
-        if folder_id:
-            client.folder_id = folder_id
-            try:
-                client.check_folder()
-            except ValueError:
-                log.warning("Remembered Drive folder %s is gone; looking for another", folder_id)
-                folder_id = None
-        if not folder_id:
-            folder_id = client.find_own_folder(settings.google_drive_folder_name)
-            if folder_id:
-                log.info("Using existing Drive folder %r (%s)", settings.google_drive_folder_name, folder_id)
-            else:
-                folder_id = client.create_folder(settings.google_drive_folder_name)
-                log.info("Created Drive folder %r (%s)", settings.google_drive_folder_name, folder_id)
-            db.set_state(pool, FOLDER_STATE_KEY, folder_id)
-        client.folder_id = folder_id
-        # Email addresses stay out of the logs, which may be shipped to a log service.
-        if added := client.share_folder(folder_id, settings.google_drive_share_with):
-            log.info("Shared the Drive folder with %d new account(s); it appears under "
-                     "\"Shared with me\" in Google Drive", len(added))
-    return folder_id
+            "GOOGLE_SPREADSHEET_ID is not set. Create a spreadsheet in Google Sheets, share it "
+            "with the service account's email (client_email in the key) as Editor, and set "
+            "GOOGLE_SPREADSHEET_ID to the ID in its URL: docs.google.com/spreadsheets/d/<ID>/edit")
 
 
 def sheets_client(settings, pool) -> SheetsClient:
-    """A Google client whose every call is counted against the shared per-minute budget.
-
-    All spreadsheets go into one Drive folder, so they stay in one place you
-    can see, instead of the service account's own Drive.
-    """
+    """A client for the app's spreadsheet; every call counts against the shared per-minute budget."""
     _check_settings(settings)
     try:
         client = SheetsClient.from_service_account_file(
             settings.google_credentials_file,
+            spreadsheet_id=settings.google_spreadsheet_id,
             before_call=partial(db.acquire_call, pool, settings.google_calls_per_minute))
     except (ValueError, KeyError) as error:
         raise GoogleNotConfigured(
             f"{settings.google_credentials_file} is not a valid service account key: {error}") from error
     try:
-        folder_id = resolve_drive_folder(client, pool, settings)
+        title = client.check_spreadsheet()
     except ValueError as error:
         raise GoogleNotConfigured(str(error)) from error
-    log.info("Spreadsheets will be created in Drive folder %s (https://drive.google.com/drive/folders/%s)",
-             folder_id, folder_id)
+    log.info("Working in spreadsheet %r (https://docs.google.com/spreadsheets/d/%s/edit)",
+             title, settings.google_spreadsheet_id)
     return client

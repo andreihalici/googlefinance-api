@@ -63,7 +63,7 @@ a message and the unit tests still run.
 What the suite checks, beyond the unit tests:
 
 - **Scheduler:** runs are split into batches, and the same interval is never queued twice.
-- **Workers:** a run is collected and stored. Four workers in parallel process every job exactly once, each with its own spreadsheet.
+- **Workers:** a run is collected and stored. Four workers in parallel process every job exactly once, each in its own tab. A tab deleted by hand is recreated.
 - **Rate limiter:** with 60 calls competing, exactly the budget (25) gets through.
 - **Failures:** failed jobs are retried, then marked failed. A dead worker's job is taken over, and its late result is ignored.
 - **Google client:** `429`/`503` are retried, and every attempt counts against the budget.
@@ -72,8 +72,8 @@ What the suite checks, beyond the unit tests:
 ## 3. Live Google tests
 
 These make real calls (about 8) to check that your Google setup works and
-that Google still returns what the app expects. They create spreadsheets in
-your folder and delete them afterwards.
+that Google still returns what the app expects. They add temporary tabs to
+your spreadsheet and remove them afterwards.
 
 ### Google setup
 
@@ -82,7 +82,7 @@ You need this for the live tests and for running the app.
 1. **Create or choose a Google Cloud project** at
    <https://console.cloud.google.com/>, using the project picker at the top.
 2. **Enable the APIs.** In *APIs & Services → Library*, enable the
-   **Google Sheets API** and the **Google Drive API**.
+   **Google Sheets API**.
 3. **Create a service account.** In *IAM & Admin → Service Accounts →
    Create service account*, give it a name like `googlefinance-api`. Give it
    **no roles**: skip the optional steps. No billing account is needed. See
@@ -91,18 +91,23 @@ You need this for the live tests and for running the app.
    Create new key → JSON*. Save the downloaded file as `service-account.json`
    in the project root. It's git-ignored; treat it like a password, and make
    it readable only by you: `chmod 600 service-account.json`.
-5. **Set your Google email** in `.env`:
+5. **Create the spreadsheet.** In Google Sheets (signed in as yourself),
+   create an empty spreadsheet, e.g. `googlefinance-api`.
+6. **Share it with the service account.** Click *Share*, enter the service
+   account's email, and choose **Editor**. To find the email:
    ```bash
-   GOOGLE_DRIVE_SHARE_WITH=you@gmail.com
+   grep client_email service-account.json
    ```
-   The app creates its `googlefinance-api` Drive folder on first start and
-   shares it with you. You get a sharing email from Google, and the folder
-   appears under **Shared with me** in Google Drive. To see it in My Drive too,
-   right-click it and choose **Organize → Add shortcut**.
+   Google may warn that the address is outside your organization or can't
+   receive email; share anyway.
+7. **Set the spreadsheet ID** in `.env`. It's the part of the URL between
+   `/d/` and `/edit`:
+   ```bash
+   GOOGLE_SPREADSHEET_ID=<ID>
+   ```
 
-   To use a folder you already have instead (for example in a shared drive),
-   share it with the service account's email (`client_email` in the key file)
-   as **Editor**, and set `GOOGLE_DRIVE_FOLDER_ID` to the last part of its URL.
+The spreadsheet must belong to you: Google doesn't let service accounts own
+files in Drive. The app adds its own tabs to it and never touches yours.
 
 ### Running them
 
@@ -112,8 +117,8 @@ GOOGLE_LIVE_TESTS=1 uv run --env-file .env pytest tests/test_google_live.py -v
 ```
 
 `--env-file .env` passes `GOOGLE_APPLICATION_CREDENTIALS` and
-`GOOGLE_DRIVE_SHARE_WITH` to the tests. They check that:
-- The key works, and the Drive folder is created (on the first run) and shared with you.
+`GOOGLE_SPREADSHEET_ID` to the tests. They check that:
+- The key works and the spreadsheet is shared with the service account.
 - A batch returns real prices for `AAPL` and `MSFT` and skips an unknown ticker.
 - Daily history for `AAPL` goes back years.
 
@@ -124,7 +129,7 @@ a short interval and two workers:
 
 ```bash
 cp .env.development.example .env
-# set GOOGLE_DRIVE_SHARE_WITH in .env, and for a quick test:
+# set GOOGLE_SPREADSHEET_ID in .env, and for a quick test:
 #   SCHEDULE_INTERVAL_SECONDS=120
 #   WORKERS=2
 docker compose up --build
@@ -132,12 +137,12 @@ docker compose up --build
 
 Then check each part:
 
-1. **Startup.** The logs show `Created Drive folder 'googlefinance-api'` (on the first start only) and `Spreadsheets will be created in Drive folder ...` with a link to it.
+1. **Startup.** The logs show `Working in spreadsheet 'googlefinance-api'` with a link to it.
 2. **Scheduling.** `Queued run ...: 20 tickers in 1 jobs` appears in the scheduler logs. To queue a run right away instead of waiting:
    ```bash
    docker compose exec scheduler python -m app.scheduler --once
    ```
-3. **Collection.** A worker logs `Job 1 done: saved 20 quotes`, and a `googlefinance-api worker` spreadsheet appears in your Drive folder.
+3. **Collection.** A worker logs `Job 1 done: saved 20 quotes`, and a `worker-…` tab full of numbers appears in your spreadsheet.
 4. **The API**:
    ```bash
    curl http://localhost:8080/stocks/realtime/AAPL
@@ -159,9 +164,10 @@ To start over with an empty database: `docker compose down -v`.
 
 | Symptom | Cause and fix |
 |---|---|
-| `Set GOOGLE_DRIVE_SHARE_WITH to your Google account email` | Set it in `.env`, so the app can share its folder with you. |
-| `Drive folder ... not found. Share it with ...` | You set `GOOGLE_DRIVE_FOLDER_ID`, but the ID is wrong or the folder isn't shared with the service account's email as Editor. |
-| Can't find the folder in Drive | Look under **Shared with me**, not My Drive. The startup logs include a direct link. |
+| `GOOGLE_SPREADSHEET_ID is not set` | Set it in `.env` (setup step 7). |
+| `Spreadsheet ... not found, or not shared with ...` | The ID is wrong, or the spreadsheet isn't shared with the email in the message as **Editor**. |
+| `Service Accounts do not have storage quota` | You're on an old version that created its own spreadsheets. Update, and use your own spreadsheet as above. |
+| Jobs fail with `403 ... PERMISSION_DENIED` | The service account can view but not edit the spreadsheet. Share it as **Editor**. |
 | `... is not a valid service account key` | `service-account.json` isn't a service account JSON key. Download a new key (step 4). |
 | `... is a directory, not a key file` | The key file was missing when the containers started, so an empty directory was created in its place. Delete the `service-account.json` directory and put the key there. |
 | `/stocks/historical` returns 503 | The API couldn't use the Google setup; its startup logs say why. |

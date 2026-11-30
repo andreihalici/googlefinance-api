@@ -1,4 +1,4 @@
-"""Scheduler, job queue, rate limiter, sheet pool and workers, against a real PostgreSQL."""
+"""Scheduler, job queue, rate limiter, tab pool and workers, against a real PostgreSQL."""
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -61,7 +61,24 @@ def test_worker_collects_and_stores_a_run(clean_db, tickers_file):
     saved = rows(clean_db, "SELECT ticker, collected_at, volume, beta FROM quotes ORDER BY ticker")
     assert [r["ticker"] for r in saved] == ["AAPL", "MSFT", "TSLA"]  # BAD1 had no data
     assert all(r["collected_at"] == RUN_AT and r["beta"] is None for r in saved)
-    assert len(sheets.sheets) == 1  # one spreadsheet reused for both jobs
+    worker_tabs = [t for t in sheets.tabs if t.startswith("worker-")]
+    assert worker_tabs == [worker.tab]  # one tab, reused for both jobs
+    assert sheets.tabs["Sheet1"]["cells"] == []  # the user's own tab is untouched
+
+
+def test_worker_recreates_a_tab_deleted_in_the_spreadsheet(clean_db, tickers_file):
+    s = settings(tickers_file("AAPL"))
+    sheets = FakeSheets(loading_reads=0)
+    worker = Worker(s, clean_db, sheets)
+    worker.run_once()                        # creates its tab (queue is empty)
+    sheets.delete_tab(sheets.tabs[worker.tab]["sheet_id"])   # someone deletes it by hand
+    schedule(s, clean_db, NOW)
+    worker.tab_checked = True                # as if it hadn't noticed yet
+    worker.run_once()                        # the job fails on the missing tab...
+    assert rows(clean_db, "SELECT status FROM jobs")[0]["status"] == "pending"
+    worker.run_once()                        # ...and the retry recreates it and succeeds
+    assert rows(clean_db, "SELECT status FROM jobs")[0]["status"] == "done"
+    assert worker.tab in sheets.tabs
 
 
 def test_parallel_workers_process_every_job_exactly_once(clean_db, tickers_file):
@@ -84,7 +101,7 @@ def test_parallel_workers_process_every_job_exactly_once(clean_db, tickers_file)
 
     assert len(claimed) == 14 == len(set(claimed))
     assert rows(clean_db, "SELECT count(*) AS n FROM quotes")[0]["n"] == 40
-    assert len({w.spreadsheet_id for w in workers}) == 4  # each worker leased its own sheet
+    assert len({w.tab for w in workers}) == 4  # each worker leased its own tab
 
 
 def test_rate_limit_is_shared_by_all_callers(clean_db):
@@ -129,24 +146,34 @@ def test_jobs_of_a_dead_worker_are_reclaimed(clean_db, tickers_file):
     assert rows(clean_db, "SELECT status, worker FROM jobs")[0] == {"status": "running", "worker": "alive"}
 
 
-def test_released_spreadsheets_are_reused(clean_db):
-    db.add_leased_sheet(clean_db, "sheet-a", "w1", 60)
-    assert db.lease_sheet(clean_db, "w2", 60) is None  # still leased by w1
-    db.release_sheet(clean_db, "sheet-a", "w1")
-    assert db.lease_sheet(clean_db, "w2", 60) == "sheet-a"
-    assert not db.renew_sheet(clean_db, "sheet-a", "w1", 60)  # w1 no longer holds it
+def test_released_tabs_are_reused(clean_db):
+    db.add_leased_tab(clean_db, "sheet", "worker-a", "w1", 60)
+    assert db.lease_tab(clean_db, "sheet", "w2", 60) is None  # still leased by w1
+    db.release_tab(clean_db, "sheet", "worker-a", "w1")
+    assert db.lease_tab(clean_db, "other-sheet", "w2", 60) is None  # tabs belong to one spreadsheet
+    assert db.lease_tab(clean_db, "sheet", "w2", 60) == "worker-a"
+    assert not db.renew_tab(clean_db, "sheet", "worker-a", "w1", 60)  # w1 no longer holds it
 
 
 @pytest.mark.parametrize("status", [429, 503])
 def test_client_retries_rate_limits_and_server_errors(status):
     from google_sheets.client import SheetsClient
     counted = []
-    client = SheetsClient(credentials=None, before_call=lambda: counted.append(1), folder_id="folder")
+    client = SheetsClient(credentials=None, spreadsheet_id="sheet", before_call=lambda: counted.append(1))
     request = mock.Mock()
-    request.execute.side_effect = [HttpError(mock.Mock(status=status, reason="x"), b""), {"id": "new"}]
-    drive = mock.MagicMock()
-    drive.files.return_value.create.return_value = request
-    with mock.patch.object(client, "_drive", return_value=drive), mock.patch("google_sheets.client.time.sleep"):
-        assert client.create_spreadsheet("t") == "new"
+    request.execute.side_effect = [HttpError(mock.Mock(status=status, reason="x"), b""),
+                                   {"replies": [{"addSheet": {"properties": {"sheetId": 7}}}]}]
+    spreadsheets = mock.MagicMock()
+    spreadsheets.batchUpdate.return_value = request
+    with mock.patch.object(client, "_spreadsheets", return_value=spreadsheets), \
+         mock.patch("google_sheets.client.time.sleep"):
+        assert client.add_tab("worker-1", rows=200) == 7
     assert len(counted) == 2  # every attempt counts against the shared budget
-    assert drive.files.return_value.create.call_args.kwargs["body"]["parents"] == ["folder"]
+    body = spreadsheets.batchUpdate.call_args.kwargs
+    assert body["spreadsheetId"] == "sheet"
+    assert body["body"]["requests"][0]["addSheet"]["properties"]["gridProperties"]["rowCount"] == 200
+
+
+def test_client_asks_only_for_sheets_access():
+    from google_sheets.client import SCOPES
+    assert SCOPES == ["https://www.googleapis.com/auth/spreadsheets"]  # no Drive access

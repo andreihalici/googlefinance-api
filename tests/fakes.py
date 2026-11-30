@@ -1,16 +1,23 @@
-"""A stand-in for SheetsClient that behaves like Google Sheets running GOOGLEFINANCE().
+"""A stand-in for SheetsClient: one spreadsheet whose tabs behave like Google
+Sheets running GOOGLEFINANCE().
 
-- Each formula row shows "Loading..." for the first `loading_reads` reads.
+- Formula cells show "Loading..." for the first `loading_reads` reads after a write.
 - Tickers starting with BAD return #N/A, like symbols Google doesn't know.
 - Empty cells are dropped from the end of rows, as the real API does.
+- Writing to or reading from a tab that doesn't exist fails with HTTP 400.
 """
 import itertools
 import re
 import threading
+from unittest import mock
+
+from googleapiclient.errors import HttpError
 
 FORMULA = re.compile(r'^=GOOGLEFINANCE\("([^"]+)", "(\w+)"\)$')
 HISTORY = re.compile(r'^=GOOGLEFINANCE\("([^"]+)", "all", ')
-_ids = itertools.count(1)
+RANGE = re.compile(r"^'([^']+)'!?(.*)$")
+CELLS = re.compile(r"^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$")
+_sheet_ids = itertools.count(100)
 
 # 2026-11-27 16:00:00 as a Sheets serial number (days since 1899-12-30).
 TRADETIME_SERIAL = 46353 + 2 / 3
@@ -28,16 +35,27 @@ def fake_value(ticker: str, attribute: str):
     return sum(map(ord, ticker)) + len(attribute) + 0.25
 
 
+def column_number(letters):
+    number = 0
+    for letter in letters:
+        number = number * 26 + ord(letter) - ord("A") + 1
+    return number
+
+
+def bad_request(message):
+    return HttpError(mock.Mock(status=400, reason=message), b"")
+
+
 class FakeSheets:
-    def __init__(self, before_call=lambda: None, loading_reads=1):
+    def __init__(self, before_call=lambda: None, loading_reads=1, spreadsheet_id="test-sheet"):
         self.before_call = before_call
         self.loading_reads = loading_reads
-        self.sheets = {}
-        self.deleted = []
+        self.spreadsheet_id = spreadsheet_id
+        self.title = "googlefinance-api"
+        self.shared = True
+        self.tabs = {"Sheet1": {"sheet_id": 0, "rows": 1000, "columns": 26, "cells": [], "reads": 0}}
+        self.deleted_tabs = []
         self.calls = 0
-        self.folder_id = "test-folder"
-        # Drive folders this account can see: {id: {"name": ..., "owned": bool, "shared_with": set}}
-        self.folders = {"test-folder": {"name": "googlefinance-api", "owned": False, "shared_with": set()}}
         self._lock = threading.Lock()
 
     def _call(self):
@@ -45,54 +63,68 @@ class FakeSheets:
         with self._lock:
             self.calls += 1
 
-    def check_folder(self):
-        self._call()
-        if self.folder_id not in self.folders:
-            raise ValueError(f"Drive folder {self.folder_id} not found")
-        return self.folders[self.folder_id]["name"]
+    def _tab(self, range_name):
+        title, cells = RANGE.match(range_name).groups()
+        if title not in self.tabs:
+            raise bad_request(f"Unable to parse range: {range_name}")
+        return self.tabs[title], cells
 
-    def find_own_folder(self, name):
+    def check_spreadsheet(self):
         self._call()
-        return next((fid for fid, f in self.folders.items() if f["name"] == name and f["owned"]), None)
+        if not self.shared:
+            raise ValueError(f"Spreadsheet {self.spreadsheet_id} not found, or not shared with the service account")
+        return self.title
 
-    def create_folder(self, name):
+    def list_tabs(self):
+        self._call()
+        keys = ("sheet_id", "rows", "columns", "frozen_rows", "frozen_columns")
+        return {t: {k: tab.get(k, 0) for k in keys} for t, tab in self.tabs.items()}
+
+    def add_tab(self, title, rows, columns=26, frozen_rows=0, frozen_columns=0):
         self._call()
         with self._lock:
-            folder_id = f"folder-{next(_ids)}"
-            self.folders[folder_id] = {"name": name, "owned": True, "shared_with": set()}
-        return folder_id
+            if title in self.tabs:
+                raise bad_request(f'A sheet with the name "{title}" already exists')
+            sheet_id = next(_sheet_ids)
+            self.tabs[title] = {"sheet_id": sheet_id, "rows": rows, "columns": columns, "cells": [],
+                                "reads": 0, "frozen_rows": frozen_rows, "frozen_columns": frozen_columns}
+        return sheet_id
 
-    def share_folder(self, folder_id, emails):
+    def ensure_tab(self, title, rows, columns=26, frozen_rows=0, frozen_columns=0):
+        tab = self.list_tabs().get(title)
+        if tab is None:
+            self.add_tab(title, rows, columns, frozen_rows, frozen_columns)
+        else:
+            self._call()
+            self.tabs[title].update(rows=max(rows, tab["rows"]), columns=max(columns, tab["columns"]),
+                                    frozen_rows=frozen_rows, frozen_columns=frozen_columns)
+
+    def delete_tab(self, sheet_id):
         self._call()
-        shared = self.folders[folder_id]["shared_with"]
-        added = [e for e in emails if e.lower() not in shared]
-        shared.update(e.lower() for e in added)
-        return added
+        with self._lock:
+            title = next(t for t, tab in self.tabs.items() if tab["sheet_id"] == sheet_id)
+            del self.tabs[title]
+            self.deleted_tabs.append(title)
 
-    def create_spreadsheet(self, title):
+    def write(self, range_name, rows):
+        """Writes always start at A1 in this app, so the written rows are the whole grid."""
         self._call()
-        spreadsheet_id = f"sheet-{next(_ids)}"
-        self.sheets[spreadsheet_id] = {"cells": [], "reads": 0}
-        return spreadsheet_id
+        tab, cells = self._tab(range_name)
+        last_row = int(re.search(r"(\d+)$", cells).group(1)) if re.search(r"\d+$", cells) else len(rows)
+        width = max((len(r) for r in rows), default=0)
+        if last_row > tab["rows"] or width > tab["columns"]:
+            raise bad_request(f"Range {range_name} exceeds grid limits")
+        tab["cells"], tab["reads"] = rows, 0
 
-    def delete_spreadsheet(self, spreadsheet_id):
+    def read(self, range_name):
         self._call()
-        self.deleted.append(spreadsheet_id)
-        del self.sheets[spreadsheet_id]
+        tab, cells = self._tab(range_name)
+        tab["reads"] += 1
+        if tab["reads"] <= self.loading_reads:
+            return [["Loading..."] for _ in tab["cells"]]
 
-    def write(self, spreadsheet_id, range_name, rows):
-        self._call()
-        self.sheets[spreadsheet_id] = {"cells": rows, "reads": 0}
-
-    def read(self, spreadsheet_id, range_name):
-        self._call()
-        sheet = self.sheets[spreadsheet_id]
-        sheet["reads"] += 1
-        cells = sheet["cells"]
-        if sheet["reads"] <= self.loading_reads:
-            return [["Loading..."] for _ in cells]
-
-        history = HISTORY.match(str(cells[0][0])) if cells and cells[0] else None
+        written = tab["cells"]
+        history = HISTORY.match(str(written[0][0])) if written and written[0] else None
         if history:
             if history.group(1).startswith("BAD"):
                 return [["#N/A"]]
@@ -100,10 +132,23 @@ class FakeSheets:
                     [46351 + 2 / 3, 10.5, 11, 10, 10.75, 1234567],
                     [46352 + 2 / 3, 10.75, 12, 10.5, 11.5, 2345678]]
 
-        wanted = int(re.search(r"(\d+)$", range_name).group(1))
+        # Evaluate the whole grid as Sheets would, then cut out the requested range.
+        grid = []
+        for row in written:
+            values = []
+            for cell in row:
+                formula = FORMULA.match(str(cell))
+                if formula:
+                    values.append(fake_value(*formula.groups()))
+                else:  # a leading ' marks text and isn't part of the value
+                    values.append(cell[1:] if isinstance(cell, str) and cell.startswith("'") else cell)
+            grid.append(values)
+        first_col, first_row, last_col, last_row = CELLS.match(cells).groups()
+        c1, c2 = column_number(first_col), column_number(last_col or first_col)
+        r1, r2 = int(first_row or 1), int(last_row or len(grid))
         rows = []
-        for row in cells[:wanted]:
-            values = [fake_value(*FORMULA.match(f).groups()) if FORMULA.match(f) else "" for f in row]
+        for row in grid[r1 - 1:r2]:
+            values = row[c1 - 1:c2]
             while values and values[-1] == "":
                 values.pop()
             rows.append(values)

@@ -1,4 +1,4 @@
-"""PostgreSQL access: schema, job queue, shared rate limiter, sheet pool and quotes.
+"""PostgreSQL access: schema, job queue, shared rate limiter, tab pool and quotes.
 
 Every container talks to the same database, which is how they coordinate:
 jobs are claimed with FOR UPDATE SKIP LOCKED so each batch goes to exactly
@@ -8,7 +8,6 @@ Google's API quota.
 import logging
 import random
 import time
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -40,31 +39,6 @@ def migrate(pool: ConnectionPool) -> None:
             conn.execute(SCHEMA_FILE.read_text())
         finally:
             conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK,))
-
-
-@contextmanager
-def advisory_lock(pool: ConnectionPool, lock_id: int):
-    """Hold a database-wide lock, so only one container at a time runs the block."""
-    with pool.connection() as conn:
-        conn.execute("SELECT pg_advisory_lock(%s)", (lock_id,))
-        try:
-            yield
-        finally:
-            conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
-
-
-def get_state(pool: ConnectionPool, key: str) -> str | None:
-    with pool.connection() as conn:
-        row = conn.execute("SELECT value FROM app_state WHERE key = %s", (key,)).fetchone()
-        return row["value"] if row else None
-
-
-def set_state(pool: ConnectionPool, key: str, value: str) -> None:
-    with pool.connection() as conn:
-        conn.execute("""
-            INSERT INTO app_state (key, value) VALUES (%s, %s)
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-        """, (key, value))
 
 
 # --- Shared rate limiter ----------------------------------------------------
@@ -158,49 +132,50 @@ def sweep(pool: ConnectionPool, job_timeout_seconds: int, max_attempts: int) -> 
         conn.execute("DELETE FROM rate_limit WHERE minute < now() - interval '1 hour'")
 
 
-# --- Sheet pool ------------------------------------------------------------------
+# --- Tab pool --------------------------------------------------------------------
 
-def lease_sheet(pool: ConnectionPool, worker_id: str, lease_seconds: int) -> str | None:
-    """Lease a spreadsheet nobody else is using. Returns None if the pool has none free."""
+def lease_tab(pool: ConnectionPool, spreadsheet_id: str, worker_id: str, lease_seconds: int) -> str | None:
+    """Lease a tab nobody else is using. Returns None if the pool has none free."""
     with pool.connection() as conn:
         row = conn.execute("""
-            UPDATE sheet_pool SET leased_by = %(worker)s,
-                                  leased_until = now() + make_interval(secs => %(lease)s)
-            WHERE spreadsheet_id = (
-                SELECT spreadsheet_id FROM sheet_pool
-                WHERE leased_until IS NULL OR leased_until < now()
+            UPDATE tab_pool SET leased_by = %(worker)s,
+                                leased_until = now() + make_interval(secs => %(lease)s)
+            WHERE (spreadsheet_id, tab) = (
+                SELECT spreadsheet_id, tab FROM tab_pool
+                WHERE spreadsheet_id = %(spreadsheet)s
+                  AND (leased_until IS NULL OR leased_until < now())
                 ORDER BY created_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1)
-            RETURNING spreadsheet_id
-        """, {"worker": worker_id, "lease": lease_seconds}).fetchone()
-        return row["spreadsheet_id"] if row else None
+            RETURNING tab
+        """, {"worker": worker_id, "lease": lease_seconds, "spreadsheet": spreadsheet_id}).fetchone()
+        return row["tab"] if row else None
 
 
-def add_leased_sheet(pool: ConnectionPool, spreadsheet_id: str, worker_id: str, lease_seconds: int) -> None:
+def add_leased_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str, lease_seconds: int) -> None:
     with pool.connection() as conn:
         conn.execute("""
-            INSERT INTO sheet_pool (spreadsheet_id, leased_by, leased_until)
-            VALUES (%s, %s, now() + make_interval(secs => %s))
-        """, (spreadsheet_id, worker_id, lease_seconds))
+            INSERT INTO tab_pool (spreadsheet_id, tab, leased_by, leased_until)
+            VALUES (%s, %s, %s, now() + make_interval(secs => %s))
+        """, (spreadsheet_id, tab, worker_id, lease_seconds))
 
 
-def renew_sheet(pool: ConnectionPool, spreadsheet_id: str, worker_id: str, lease_seconds: int) -> bool:
-    """Extend the lease. False means another worker took the sheet over."""
+def renew_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str, lease_seconds: int) -> bool:
+    """Extend the lease. False means another worker took the tab over."""
     with pool.connection() as conn:
         cur = conn.execute("""
-            UPDATE sheet_pool SET leased_until = now() + make_interval(secs => %s)
-            WHERE spreadsheet_id = %s AND leased_by = %s
-        """, (lease_seconds, spreadsheet_id, worker_id))
+            UPDATE tab_pool SET leased_until = now() + make_interval(secs => %s)
+            WHERE spreadsheet_id = %s AND tab = %s AND leased_by = %s
+        """, (lease_seconds, spreadsheet_id, tab, worker_id))
         return cur.rowcount == 1
 
 
-def release_sheet(pool: ConnectionPool, spreadsheet_id: str, worker_id: str) -> None:
+def release_tab(pool: ConnectionPool, spreadsheet_id: str, tab: str, worker_id: str) -> None:
     with pool.connection() as conn:
         conn.execute("""
-            UPDATE sheet_pool SET leased_by = NULL, leased_until = NULL
-            WHERE spreadsheet_id = %s AND leased_by = %s
-        """, (spreadsheet_id, worker_id))
+            UPDATE tab_pool SET leased_by = NULL, leased_until = NULL
+            WHERE spreadsheet_id = %s AND tab = %s AND leased_by = %s
+        """, (spreadsheet_id, tab, worker_id))
 
 
 # --- Quotes ------------------------------------------------------------------------

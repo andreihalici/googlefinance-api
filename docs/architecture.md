@@ -15,8 +15,8 @@ flowchart LR
         W2[worker N]
         A[api<br/>hypercorn app.main:app]
     end
-    DB[(PostgreSQL<br/>quotes · runs · jobs<br/>rate_limit · sheet_pool)]
-    G[Google Sheets & Drive APIs<br/>spreadsheets in one Drive folder]
+    DB[(PostgreSQL<br/>quotes · runs · jobs<br/>rate_limit · tab_pool)]
+    G[Google Sheets API<br/>one spreadsheet, a tab per worker]
     T[config/tickers.txt]
 
     T --> S
@@ -31,10 +31,10 @@ flowchart LR
 | Component | Code | What it does |
 |---|---|---|
 | Scheduler | `app/scheduler.py` | Every `SCHEDULE_INTERVAL_SECONDS`, creates a **run** and splits the tickers into **jobs** of `BATCH_SIZE`. |
-| Worker | `app/worker.py`, `app/collector.py` | Claims a job, writes one row of formulas per ticker into its spreadsheet, waits for Google to calculate, saves the quotes. |
+| Worker | `app/worker.py`, `app/collector.py` | Claims a job, writes one row of formulas per ticker into its tab, waits for Google to calculate, saves the quotes. |
 | API | `app/main.py` | Serves stored quotes. Fetches daily history from Google on demand. |
 | Database layer | `app/db.py`, `app/schema.sql` | All SQL: schema, job queue, rate limiter, sheet pool, quote storage and queries. |
-| Google client | `google_sheets/client.py` | Sheets and Drive calls with the shared rate limit and retries. |
+| Google client | `google_sheets/client.py` | Sheets calls (tabs and cell values) with the shared rate limit and retries. |
 | Settings | `app/config.py` | Every setting comes from an environment variable. |
 
 All three containers run the same Docker image; only the command differs.
@@ -71,7 +71,7 @@ sequenceDiagram
    `UPDATE jobs ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1)`.
    Postgres hands each pending job to exactly one worker; the others skip
    locked rows instead of waiting.
-3. **Collecting.** Each worker leases one spreadsheet from `sheet_pool` and
+3. **Collecting.** Each worker leases one tab from `tab_pool` and
    reuses it for every job, overwriting the previous batch. A batch costs one
    write plus a few reads while Google shows `Loading...`; the reads back off
    from 2 to 15 seconds apart.
@@ -104,8 +104,7 @@ The other tables are bookkeeping:
 | `runs` | One row per scheduled collection; prevents duplicate runs. |
 | `jobs` | The work queue: tickers, status (`pending`, `running`, `done`, `failed`), attempts, worker, last error. |
 | `rate_limit` | Google API calls made per minute, by all containers together. |
-| `sheet_pool` | Reusable spreadsheets and which worker currently leases each. |
-| `app_state` | Values the containers share, such as the ID of the Drive folder. |
+| `tab_pool` | Reusable worker tabs and which worker currently leases each. |
 
 The schema is in `app/schema.sql`. Every container applies it at startup
 (`CREATE ... IF NOT EXISTS`, under an advisory lock), so a new database needs
@@ -130,7 +129,8 @@ Batching is what makes this budget enough. One spreadsheet per ticker (the
 original design) costs four calls per ticker; a batch of 200 costs about two
 calls in total. For 11,000 tickers that is about 110 calls instead of 44,000.
 Past that point the limit is how fast Google calculates the formulas, which is
-why more workers help: each worker's spreadsheet calculates independently.
+why more workers can help: each worker's batch calculates in parallel. All tabs are in one
+spreadsheet, though, so how far this scales hasn't been measured yet.
 
 ## Failure handling
 
@@ -139,27 +139,34 @@ why more workers help: each worker's spreadsheet calculates independently.
 | A Google call fails with 429/5xx | Retried with backoff (up to 5 times). |
 | A batch fails (Google error, values still loading after `CALCULATION_TIMEOUT_SECONDS`) | The job goes back to `pending` with the error recorded, and is retried up to `MAX_ATTEMPTS`, then marked `failed`. |
 | A worker dies mid-job | The job stays `running`; after `JOB_TIMEOUT_SECONDS` another worker claims it. If the first worker was only stuck and comes back, its late "done" or "failed" update is ignored (updates check `worker = me`); any quotes it saves are the same rows the new worker writes. |
-| A worker dies holding a spreadsheet | Its lease on `sheet_pool` expires and another worker reuses the sheet. |
-| The worker is stopped (`docker stop`) | It finishes the current job, releases its spreadsheet and exits. |
+| A worker dies holding a tab | Its lease in `tab_pool` expires and another worker reuses the tab. |
+| Someone deletes a worker's tab | That job fails once; the worker recreates the tab and the retry succeeds. |
+| The worker is stopped (`docker stop`) | It finishes the current job, releases its tab and exits. |
 | The database is briefly unreachable | Workers log the error and retry every few seconds. |
 
 To see what failed: `SELECT id, run_at, attempts, error FROM jobs WHERE status = 'failed';`
 
-## Google Drive
+## Google Sheets
 
 Everything uses a **service account**: a Google identity for the app, with a
 JSON key instead of a browser login, so containers can sign in on their own.
-Every spreadsheet is created in one Drive folder, so they stay in one place.
-On first start the app creates a `googlefinance-api` folder and shares it with
-the people in `GOOGLE_DRIVE_SHARE_WITH`, where it appears under "Shared with
-me". Several containers may start at once, so this runs under a database lock,
-and the folder's ID is saved in the `app_state` table: exactly one folder is
-created. If the folder is deleted in Drive, the next start creates a new one.
-Alternatively, `GOOGLE_DRIVE_FOLDER_ID` points the app at an existing folder.
+It asks only for Sheets access, with no Drive access.
 
-Worker spreadsheets are kept and reused, so there are only as many as
-the most workers you've run at once. Each history request adds a temporary
-spreadsheet, which is deleted when the request finishes.
+The app works in **one spreadsheet that you own** and share with the service
+account as Editor (`GOOGLE_SPREADSHEET_ID`). Google doesn't let service
+accounts own files in Drive, so the app can't create spreadsheets of its own.
+Inside it:
+
+- Each worker leases a tab (`worker-…`, tracked in `tab_pool`) and reuses it
+  for every batch. Row 1 is a header (`ticker`, `price`, `priceopen`, ...),
+  then one row per ticker: the ticker in column A and its `GOOGLEFINANCE()`
+  formulas in columns B onward. The header row and ticker column are frozen. There are only as many as the most workers you've run at
+  once. A worker checks its tab exists before its first job and after any
+  failure, and recreates it if someone deleted it.
+- Each history request adds a temporary tab (`history-<ticker>-<time>-…`) and
+  deletes it when done. Tabs left behind by a crash are removed when the API
+  starts (any older than an hour).
+- Other tabs, including the spreadsheet's original one, are never touched.
 
 ## Development and production
 

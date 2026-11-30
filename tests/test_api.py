@@ -83,7 +83,7 @@ def test_history_with_google(api):
     assert response.json()[0] == {"date": "2026-11-25", "open": 10.5, "high": 11.0, "low": 10.0,
                                   "close": 10.75, "volume": 1234567}
     assert api.get("/stocks/historical/BADX").status_code == 404
-    assert not sheets.sheets  # temporary spreadsheets were deleted
+    assert list(sheets.tabs) == ["Sheet1"]  # temporary tabs were deleted
 
 
 def test_history_still_loading_is_504(api):

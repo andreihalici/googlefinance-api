@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, create_model
 from starlette.responses import RedirectResponse
 
 from app import db
-from app.collector import CalculationTimeout, UnknownTicker, collect_history
+from app.collector import CalculationTimeout, UnknownTicker, collect_history, delete_stale_history_tabs
 from app.config import Settings
 from app.quotes import ATTRIBUTES, TICKER_PATTERN
 from app.runtime import GoogleNotConfigured, open_database, setup_logging, sheets_client
@@ -54,6 +54,12 @@ async def lifespan(app: FastAPI):
         # Stored quotes still work; only /stocks/historical needs Google.
         log.warning("%s; /stocks/historical is disabled", error)
         app.state.sheets = None
+    else:
+        try:
+            if removed := delete_stale_history_tabs(app.state.sheets):
+                log.info("Removed %d history tab(s) left behind by an earlier crash", removed)
+        except Exception:
+            log.warning("Could not clean up old history tabs", exc_info=True)
     yield
     app.state.pool.close()
 

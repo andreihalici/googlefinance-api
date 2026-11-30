@@ -18,9 +18,7 @@ x-app: &app
   environment:
     DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
     GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_service_account
-    GOOGLE_DRIVE_SHARE_WITH: ${GOOGLE_DRIVE_SHARE_WITH:-}   # your Google email; checked at startup
-    GOOGLE_DRIVE_FOLDER_NAME: ${GOOGLE_DRIVE_FOLDER_NAME:-googlefinance-api}
-    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:-}     # optional: use an existing folder
+    GOOGLE_SPREADSHEET_ID: ${GOOGLE_SPREADSHEET_ID:-}   # required by api/worker; checked at startup
     GOOGLE_CALLS_PER_MINUTE: ${GOOGLE_CALLS_PER_MINUTE:-50}
     BATCH_SIZE: ${BATCH_SIZE:-200}
     SCHEDULE_INTERVAL_SECONDS: ${SCHEDULE_INTERVAL_SECONDS:-900}

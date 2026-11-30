@@ -57,17 +57,16 @@ CREATE TABLE IF NOT EXISTS rate_limit (
     calls  integer     NOT NULL
 );
 
--- Small settings the app works out once and shares between containers,
--- e.g. the ID of the Drive folder it created.
-CREATE TABLE IF NOT EXISTS app_state (
-    key   text PRIMARY KEY,
-    value text NOT NULL
-);
-
--- Reusable spreadsheets, one leased to each running worker.
-CREATE TABLE IF NOT EXISTS sheet_pool (
-    spreadsheet_id text        PRIMARY KEY,
+-- Reusable tabs in the app's spreadsheet, one leased to each running worker.
+CREATE TABLE IF NOT EXISTS tab_pool (
+    spreadsheet_id text        NOT NULL,
+    tab            text        NOT NULL,
     leased_by      text,
     leased_until   timestamptz,
-    created_at     timestamptz NOT NULL DEFAULT now()
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (spreadsheet_id, tab)
 );
+
+-- Replaced by tab_pool: service accounts can't own spreadsheets in Drive.
+DROP TABLE IF EXISTS sheet_pool;
+DROP TABLE IF EXISTS app_state;
