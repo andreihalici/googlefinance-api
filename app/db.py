@@ -8,6 +8,7 @@ Google's API quota.
 import logging
 import random
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -39,6 +40,31 @@ def migrate(pool: ConnectionPool) -> None:
             conn.execute(SCHEMA_FILE.read_text())
         finally:
             conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK,))
+
+
+@contextmanager
+def advisory_lock(pool: ConnectionPool, lock_id: int):
+    """Hold a database-wide lock, so only one container at a time runs the block."""
+    with pool.connection() as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (lock_id,))
+        try:
+            yield
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+
+
+def get_state(pool: ConnectionPool, key: str) -> str | None:
+    with pool.connection() as conn:
+        row = conn.execute("SELECT value FROM app_state WHERE key = %s", (key,)).fetchone()
+        return row["value"] if row else None
+
+
+def set_state(pool: ConnectionPool, key: str, value: str) -> None:
+    with pool.connection() as conn:
+        conn.execute("""
+            INSERT INTO app_state (key, value) VALUES (%s, %s)
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+        """, (key, value))
 
 
 # --- Shared rate limiter ----------------------------------------------------

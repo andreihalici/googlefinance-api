@@ -105,6 +105,7 @@ The other tables are bookkeeping:
 | `jobs` | The work queue: tickers, status (`pending`, `running`, `done`, `failed`), attempts, worker, last error. |
 | `rate_limit` | Google API calls made per minute, by all containers together. |
 | `sheet_pool` | Reusable spreadsheets and which worker currently leases each. |
+| `app_state` | Values the containers share, such as the ID of the Drive folder. |
 
 The schema is in `app/schema.sql`. Every container applies it at startup
 (`CREATE ... IF NOT EXISTS`, under an advisory lock), so a new database needs
@@ -148,9 +149,15 @@ To see what failed: `SELECT id, run_at, attempts, error FROM jobs WHERE status =
 
 Everything uses a **service account**: a Google identity for the app, with a
 JSON key instead of a browser login, so containers can sign in on their own.
-Every spreadsheet is created in one Drive folder (`GOOGLE_DRIVE_FOLDER_ID`)
-that you share with the service account, so they stay in one place you can
-see. Worker spreadsheets are kept and reused, so there are only as many as
+Every spreadsheet is created in one Drive folder, so they stay in one place.
+On first start the app creates a `googlefinance-api` folder and shares it with
+the people in `GOOGLE_DRIVE_SHARE_WITH`, where it appears under "Shared with
+me". Several containers may start at once, so this runs under a database lock,
+and the folder's ID is saved in the `app_state` table: exactly one folder is
+created. If the folder is deleted in Drive, the next start creates a new one.
+Alternatively, `GOOGLE_DRIVE_FOLDER_ID` points the app at an existing folder.
+
+Worker spreadsheets are kept and reused, so there are only as many as
 the most workers you've run at once. Each history request adds a temporary
 spreadsheet, which is deleted when the request finishes.
 

@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS rate_limit (
     calls  integer     NOT NULL
 );
 
+-- Small settings the app works out once and shares between containers,
+-- e.g. the ID of the Drive folder it created.
+CREATE TABLE IF NOT EXISTS app_state (
+    key   text PRIMARY KEY,
+    value text NOT NULL
+);
+
 -- Reusable spreadsheets, one leased to each running worker.
 CREATE TABLE IF NOT EXISTS sheet_pool (
     spreadsheet_id text        PRIMARY KEY,

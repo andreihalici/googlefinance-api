@@ -1,7 +1,7 @@
 """Real calls to Google. Skipped unless GOOGLE_LIVE_TESTS=1.
 
 Needs the same setup as the app (see docs/testing.md):
-GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_DRIVE_FOLDER_ID. Uses about
+GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_DRIVE_SHARE_WITH (or GOOGLE_DRIVE_FOLDER_ID). Uses about
 8 Google API calls, and deletes every spreadsheet it creates.
 """
 import os

@@ -104,11 +104,12 @@ Development and production run the same containers. The only difference is the d
 ### 1. Google service account and Drive folder
 
 1. In the <a href="https://console.cloud.google.com/">Google Cloud console</a>, enable the **Google Sheets API** and **Google Drive API** for your project.
-2. Create a **service account**, add a JSON key, and save it as `service-account.json` in the project root. It is git-ignored and never copied into the Docker image.
-3. In Google Drive, create a folder (e.g. `googlefinance-api`) and **share it with the service account's email** (the `client_email` in the key) as **Editor**.
-4. Copy the folder's ID, the last part of its URL (`https://drive.google.com/drive/folders/<ID>`), for `GOOGLE_DRIVE_FOLDER_ID` below.
+2. Create a **service account** with **no roles**, add a JSON key, and save it as `service-account.json` in the project root (then `chmod 600 service-account.json`). It is git-ignored and never copied into the Docker image. No billing account is needed.
+3. Set `GOOGLE_DRIVE_SHARE_WITH` in `.env` (below) to your Google account email.
 
-Every spreadsheet the app creates goes into that folder, so everything stays in one place instead of loose in My Drive. The app checks at startup that it can reach the folder.
+On first start the app creates a `googlefinance-api` folder in Google Drive, puts every spreadsheet in it, and shares it with you as Editor. It appears under **Shared with me**; to see it in My Drive too, right-click it and choose **Organize → Add shortcut**. The folder belongs to the service account (that's who creates the spreadsheets), and the app reuses it on every start.
+
+To use a folder you already have instead, for example in a shared drive, share it with the service account's email (the `client_email` in the key) as Editor and set `GOOGLE_DRIVE_FOLDER_ID` to its ID, the last part of its URL.
 
 **Keeping credentials out of git.** `.env`, `service-account.json` and any other key file in the project root are git-ignored. As a second layer, turn on the pre-commit check once per clone:
 
@@ -118,6 +119,8 @@ git config core.hooksPath .githooks
 
 It blocks any commit that contains a private key, a service account key, a Google token or API key, or a database URL with a real password, whatever the file is named. The same check runs on GitHub for every push (`.github/workflows/check-secrets.yml`). To check the whole repository by hand, run `scripts/check-secrets.sh --all`.
 
+**Security.** The app never signs in as you, and the service account can't reach your Gmail or Drive, only its own folder. See [docs/security.md](docs/security.md) for what it can access, how to protect the key, and the Google Cloud settings to use.
+
 ### 2. Development
 
 Requires Docker with Compose. To start PostgreSQL, the API, a worker and the scheduler:
@@ -125,7 +128,7 @@ Requires Docker with Compose. To start PostgreSQL, the API, a worker and the sch
 ```bash
 git clone https://github.com/andreihalici/googlefinance-api.git
 cd googlefinance-api
-cp .env.development.example .env     # then set GOOGLE_DRIVE_FOLDER_ID
+cp .env.development.example .env     # then set GOOGLE_DRIVE_SHARE_WITH
 docker compose up --build
 ```
 
@@ -146,7 +149,7 @@ uv run --env-file .env python -m app.scheduler
 Use a shared PostgreSQL server, for example Cloud SQL, Amazon RDS or your own. Create an empty database for the app; the tables are created automatically on first start.
 
 ```bash
-cp .env.production.example .env      # set DATABASE_URL and GOOGLE_DRIVE_FOLDER_ID
+cp .env.production.example .env      # set DATABASE_URL and GOOGLE_DRIVE_SHARE_WITH
 docker compose up -d --build
 docker compose up -d --scale worker=4    # more workers, same Google budget
 ```
@@ -160,9 +163,12 @@ All settings are environment variables, set in `.env` (see [app/config.py](app/c
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | — | PostgreSQL connection string. Add `?sslmode=require` for remote servers. |
-| `GOOGLE_DRIVE_FOLDER_ID` | — | Drive folder that holds all spreadsheets (required). |
+| `GOOGLE_DRIVE_SHARE_WITH` | — | Your Google email (comma-separate several). The app's Drive folder is shared with these people. |
+| `GOOGLE_DRIVE_FOLDER_NAME` | `googlefinance-api` | Name of the Drive folder the app creates. |
+| `GOOGLE_DRIVE_FOLDER_ID` | — | Optional: use this existing folder instead of creating one. |
 | `GOOGLE_SERVICE_ACCOUNT_FILE` | `./service-account.json` | Key file mounted into the containers. |
 | `GOOGLE_CALLS_PER_MINUTE` | `50` | Google API calls per minute for **all containers together**. Google allows about 60 per minute per user; ask Google for a higher quota before raising this. |
+| `API_BIND` | `127.0.0.1` | Network address the API is published on. Only set `0.0.0.0` behind an HTTPS proxy with authentication. |
 | `WORKERS` | `2` | Number of worker containers. |
 | `BATCH_SIZE` | `200` | Tickers per spreadsheet batch. |
 | `SCHEDULE_INTERVAL_SECONDS` | `900` | How often a collection run starts. |

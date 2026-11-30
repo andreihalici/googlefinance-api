@@ -17,7 +17,7 @@ from app.config import Settings
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql://googlefinance:googlefinance@localhost:5432/googlefinance_test")
-TABLES = ["quotes", "jobs", "runs", "rate_limit", "sheet_pool"]
+TABLES = ["quotes", "jobs", "runs", "rate_limit", "sheet_pool", "app_state"]
 
 
 @pytest.fixture(autouse=True)

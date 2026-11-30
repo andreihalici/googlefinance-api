@@ -27,8 +27,15 @@ class Settings:
     # Service account key file; the standard Google variable name.
     google_credentials_file: Path = field(default_factory=lambda: Path(os.environ.get(
         "GOOGLE_APPLICATION_CREDENTIALS", PROJECT_ROOT / "service-account.json")))
-    # Drive folder that holds every spreadsheet the app creates (required). Create it
-    # in your Drive and share it with the service account's email as Editor.
+    # Drive folder that holds every spreadsheet the app creates. By default the app
+    # creates it on first start (named google_drive_folder_name) and shares it with
+    # google_drive_share_with, so it appears in those people's "Shared with me".
+    google_drive_folder_name: str = field(default_factory=lambda: os.environ.get(
+        "GOOGLE_DRIVE_FOLDER_NAME") or "googlefinance-api")
+    google_drive_share_with: tuple[str, ...] = field(default_factory=lambda: tuple(
+        email.strip() for email in os.environ.get("GOOGLE_DRIVE_SHARE_WITH", "").split(",") if email.strip()))
+    # Optional: use an existing folder (e.g. in a shared drive) instead. It must be
+    # shared with the service account's email as Editor.
     google_drive_folder_id: str | None = field(default_factory=lambda: os.environ.get("GOOGLE_DRIVE_FOLDER_ID") or None)
     # Shared budget for ALL containers together. Google's Sheets API limit is about
     # 60 requests per minute per user (the service account), so stay below it.

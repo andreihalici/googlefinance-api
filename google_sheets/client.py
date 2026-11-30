@@ -18,6 +18,7 @@ SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
 ]
 SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 5
 
@@ -53,6 +54,41 @@ class SheetsClient:
                 log.warning("Google API returned %s; retrying in %.1fs", error.status_code, delay)
                 time.sleep(delay)
 
+    @property
+    def service_account_email(self) -> str:
+        return getattr(self.credentials, "service_account_email", "the service account")
+
+    def find_own_folder(self, name: str) -> str | None:
+        """ID of a folder with this name that this account owns, or None."""
+        escaped = name.replace("\\", "\\\\").replace("'", "\\'")
+        result = self._execute(lambda: self._drive().files().list(
+            q=f"name = '{escaped}' and mimeType = '{FOLDER_MIME_TYPE}' "
+              "and 'me' in owners and trashed = false",
+            fields="files(id)", orderBy="createdTime", pageSize=1))
+        files = result.get("files", [])
+        return files[0]["id"] if files else None
+
+    def create_folder(self, name: str) -> str:
+        created = self._execute(lambda: self._drive().files().create(
+            body={"name": name, "mimeType": FOLDER_MIME_TYPE}, fields="id"))
+        return created["id"]
+
+    def share_folder(self, folder_id: str, emails) -> list[str]:
+        """Give each email Editor access, unless it already has access. Returns the newly added."""
+        result = self._execute(lambda: self._drive().permissions().list(
+            fileId=folder_id, fields="permissions(emailAddress)", supportsAllDrives=True))
+        existing = {p.get("emailAddress", "").lower() for p in result.get("permissions", [])}
+        added = []
+        for email in emails:
+            if email.lower() in existing:
+                continue
+            self._execute(lambda: self._drive().permissions().create(
+                fileId=folder_id, supportsAllDrives=True, sendNotificationEmail=True,
+                emailMessage="Spreadsheets created by googlefinance-api are kept in this folder.",
+                body={"type": "user", "role": "writer", "emailAddress": email}))
+            added.append(email)
+        return added
+
     def check_folder(self) -> str:
         """Confirm the Drive folder exists and is shared with this account; returns its name."""
         try:
@@ -62,10 +98,9 @@ class SheetsClient:
             if error.status_code == 404:
                 raise ValueError(
                     f"Drive folder {self.folder_id} not found. Share it with "
-                    f"{getattr(self.credentials, 'service_account_email', 'the service account')} "
-                    "as Editor") from error
+                    f"{self.service_account_email} as Editor") from error
             raise
-        if folder.get("mimeType") != "application/vnd.google-apps.folder":
+        if folder.get("mimeType") != FOLDER_MIME_TYPE:
             raise ValueError(f"Drive item {self.folder_id} is not a folder")
         return folder["name"]
 

@@ -36,6 +36,8 @@ class FakeSheets:
         self.deleted = []
         self.calls = 0
         self.folder_id = "test-folder"
+        # Drive folders this account can see: {id: {"name": ..., "owned": bool, "shared_with": set}}
+        self.folders = {"test-folder": {"name": "googlefinance-api", "owned": False, "shared_with": set()}}
         self._lock = threading.Lock()
 
     def _call(self):
@@ -45,7 +47,27 @@ class FakeSheets:
 
     def check_folder(self):
         self._call()
-        return "googlefinance-api"
+        if self.folder_id not in self.folders:
+            raise ValueError(f"Drive folder {self.folder_id} not found")
+        return self.folders[self.folder_id]["name"]
+
+    def find_own_folder(self, name):
+        self._call()
+        return next((fid for fid, f in self.folders.items() if f["name"] == name and f["owned"]), None)
+
+    def create_folder(self, name):
+        self._call()
+        with self._lock:
+            folder_id = f"folder-{next(_ids)}"
+            self.folders[folder_id] = {"name": name, "owned": True, "shared_with": set()}
+        return folder_id
+
+    def share_folder(self, folder_id, emails):
+        self._call()
+        shared = self.folders[folder_id]["shared_with"]
+        added = [e for e in emails if e.lower() not in shared]
+        shared.update(e.lower() for e in added)
+        return added
 
     def create_spreadsheet(self, title):
         self._call()

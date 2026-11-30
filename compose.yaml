@@ -3,6 +3,14 @@
 #   development: cp .env.development.example .env   (adds a local Postgres from compose.dev.yaml)
 #   production:  cp .env.production.example .env    (points at your shared Postgres server)
 
+x-config-mount: &config-mount
+  # selinux: z lets containers read the files on SELinux hosts (Fedora, RHEL); ignored elsewhere.
+  type: bind
+  source: ./config
+  target: /code/config
+  read_only: true
+  bind: {selinux: z}
+
 x-app: &app
   build: .
   image: googlefinance-api
@@ -10,7 +18,9 @@ x-app: &app
   environment:
     DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
     GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_service_account
-    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:-}   # required by api/worker; checked at startup
+    GOOGLE_DRIVE_SHARE_WITH: ${GOOGLE_DRIVE_SHARE_WITH:-}   # your Google email; checked at startup
+    GOOGLE_DRIVE_FOLDER_NAME: ${GOOGLE_DRIVE_FOLDER_NAME:-googlefinance-api}
+    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:-}     # optional: use an existing folder
     GOOGLE_CALLS_PER_MINUTE: ${GOOGLE_CALLS_PER_MINUTE:-50}
     BATCH_SIZE: ${BATCH_SIZE:-200}
     SCHEDULE_INTERVAL_SECONDS: ${SCHEDULE_INTERVAL_SECONDS:-900}
@@ -18,12 +28,7 @@ x-app: &app
     JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
     MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
   volumes:
-    # selinux: z lets containers read the files on SELinux hosts (Fedora, RHEL); ignored elsewhere.
-    - type: bind
-      source: ./config
-      target: /code/config
-      read_only: true
-      bind: {selinux: z}
+    - *config-mount
     # The key is mounted at runtime, never copied into the image. If the file is
     # missing, Compose reports an error instead of creating an empty directory.
     - type: bind
@@ -36,7 +41,9 @@ services:
   api:
     <<: *app
     ports:
-      - "${API_PORT:-8080}:8000"
+      # Only reachable from this machine unless API_BIND is set (e.g. 0.0.0.0 behind
+      # an HTTPS proxy in production). Docker's port rules bypass host firewalls.
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8000"
 
   worker:
     <<: *app
@@ -48,3 +55,5 @@ services:
   scheduler:
     <<: *app
     command: ["python", "-m", "app.scheduler"]
+    volumes: !override   # never calls Google, so it doesn't get the key
+      - *config-mount
