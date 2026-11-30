@@ -24,6 +24,7 @@ with Compose (for PostgreSQL).
 uv venv --python 3.15 .venv
 source .venv/bin/activate
 uv pip install -r requirements-dev.txt
+git config core.hooksPath .githooks   # blocks commits that contain credentials
 ```
 
 ## 1. Unit tests
@@ -87,7 +88,8 @@ You need this for the live tests and for running the app.
    no project roles; skip the optional steps.
 4. **Create a key.** Open the service account, then *Keys → Add key →
    Create new key → JSON*. Save the downloaded file as `service-account.json`
-   in the project root. It's git-ignored; treat it like a password.
+   in the project root. It's git-ignored; treat it like a password, and make
+   it readable only by you: `chmod 600 service-account.json`.
 5. **Create the Drive folder.** In Google Drive, create a folder, e.g.
    `googlefinance-api`.
 6. **Share the folder with the service account.** Use *Share*, enter the

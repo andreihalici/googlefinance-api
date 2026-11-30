@@ -4,6 +4,22 @@ venv
 *~
 *.swp
 __pycache__
-.env
-service-account.json
 .pytest_cache
+
+# --- Credentials: never commit these ---------------------------------------
+# Environment files (only the *.example templates are committed)
+.env
+.env.*
+!.env.*.example
+# Google service account keys, whatever they're named. Google downloads keys
+# as <project>-<id>.json, so ignore every JSON file in the project root.
+/*.json
+service-account*.json
+credentials*.json
+token*.json
+client_secret*.json
+# Other key formats
+*.pem
+*.p12
+*.pfx
+*.key

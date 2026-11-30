@@ -110,6 +110,14 @@ Development and production run the same containers. The only difference is the d
 
 Every spreadsheet the app creates goes into that folder, so everything stays in one place instead of loose in My Drive. The app checks at startup that it can reach the folder.
 
+**Keeping credentials out of git.** `.env`, `service-account.json` and any other key file in the project root are git-ignored. As a second layer, turn on the pre-commit check once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+It blocks any commit that contains a private key, a service account key, a Google token or API key, or a database URL with a real password, whatever the file is named. The same check runs on GitHub for every push (`.github/workflows/check-secrets.yml`). To check the whole repository by hand, run `scripts/check-secrets.sh --all`.
+
 ### 2. Development
 
 Requires Docker with Compose. To start PostgreSQL, the API, a worker and the scheduler:
