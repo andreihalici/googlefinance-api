@@ -1,6 +1,6 @@
 # Keep the Docker build context to what the app needs at runtime.
-# token.json and credentials.json are intentionally NOT excluded:
-# the container uses them to authenticate with Google.
+# Secrets are never baked into the image: the service account key is
+# mounted at runtime as a Compose secret.
 .git
 .gitignore
 .dockerignore
@@ -11,7 +11,11 @@ venv
 **/*.pyc
 *~
 *.swp
+.env
+.env.*
+service-account.json
+*.json
 Dockerfile
+compose*.yaml
 README.md
-artifacts/*.png
-artifacts/*.jpeg
+artifacts

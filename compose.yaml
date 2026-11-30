@@ -1,0 +1,41 @@
+# Services shared by development and production.
+# Which database they use is set by DATABASE_URL in .env:
+#   development: cp .env.development.example .env   (adds a local Postgres from compose.dev.yaml)
+#   production:  cp .env.production.example .env    (points at your shared Postgres server)
+
+x-app: &app
+  build: .
+  image: googlefinance-api
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+    GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google_service_account
+    GOOGLE_DRIVE_FOLDER_ID: ${GOOGLE_DRIVE_FOLDER_ID:?set GOOGLE_DRIVE_FOLDER_ID in .env}
+    GOOGLE_CALLS_PER_MINUTE: ${GOOGLE_CALLS_PER_MINUTE:-50}
+    BATCH_SIZE: ${BATCH_SIZE:-200}
+    SCHEDULE_INTERVAL_SECONDS: ${SCHEDULE_INTERVAL_SECONDS:-900}
+    CALCULATION_TIMEOUT_SECONDS: ${CALCULATION_TIMEOUT_SECONDS:-180}
+    JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-900}
+    MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
+  volumes:
+    # :z lets containers read the files on SELinux hosts (Fedora, RHEL); ignored elsewhere.
+    - ./config:/code/config:ro,z
+    # The key is mounted at runtime, never copied into the image.
+    - ${GOOGLE_SERVICE_ACCOUNT_FILE:-./service-account.json}:/run/secrets/google_service_account:ro,z
+
+services:
+  api:
+    <<: *app
+    ports:
+      - "${API_PORT:-8080}:8000"
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    deploy:
+      replicas: ${WORKERS:-2}
+    stop_grace_period: 5m   # let a worker finish its current batch on shutdown
+
+  scheduler:
+    <<: *app
+    command: ["python", "-m", "app.scheduler"]

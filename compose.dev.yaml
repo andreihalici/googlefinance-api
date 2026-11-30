@@ -1,0 +1,31 @@
+# Development only: a local Postgres that the other services use.
+# Enabled by COMPOSE_FILE=compose.yaml:compose.dev.yaml in .env.
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: googlefinance
+      POSTGRES_PASSWORD: googlefinance
+      POSTGRES_DB: googlefinance
+    ports:
+      - "127.0.0.1:${DEV_DB_PORT:-5432}:5432"   # for running the app outside Docker
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U googlefinance -d googlefinance"]
+      interval: 2s
+      retries: 30
+
+  api: &uses-local-db
+    environment:
+      DATABASE_URL: postgresql://googlefinance:googlefinance@db:5432/googlefinance
+    depends_on:
+      db:
+        condition: service_healthy
+  worker: *uses-local-db
+  scheduler: *uses-local-db
+
+volumes:
+  pgdata:

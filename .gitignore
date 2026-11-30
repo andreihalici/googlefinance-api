@@ -4,5 +4,5 @@ venv
 *~
 *.swp
 __pycache__
-credentials.json
-token.json
+.env
+service-account.json
