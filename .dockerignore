@@ -1,0 +1,17 @@
+# Keep the Docker build context to what the app needs at runtime.
+# token.json and credentials.json are intentionally NOT excluded:
+# the container uses them to authenticate with Google.
+.git
+.gitignore
+.dockerignore
+.idea*
+.venv
+venv
+__pycache__
+*.pyc
+*~
+*.swp
+Dockerfile
+README.md
+artifacts/*.png
+artifacts/*.jpeg
