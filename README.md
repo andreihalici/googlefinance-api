@@ -20,6 +20,7 @@
   * [2. Development](#2-development)
   * [3. Production](#3-production)
   * [Configuration](#configuration)
+- [Testing](#testing)
 - [Out of Scope](#out-of-scope)
 - [Acknowledgements](#acknowledgements)
 
@@ -49,6 +50,8 @@ Run as many workers and API containers as you need; they coordinate only through
 - Every Google call by any container is counted in one per-minute budget (`GOOGLE_CALLS_PER_MINUTE`), so together they stay under Google's limit.
 
 Quotes are stored once and indexed both by ticker and by time, so both kinds of search are fast without duplicating data.
+
+See [docs/architecture.md](docs/architecture.md) for the full design: data model, rate limiting, failure handling and scaling.
 
 <!-- Screenshots -->
 ### Screenshots
@@ -158,12 +161,22 @@ All settings are environment variables, set in `.env` (see [app/config.py](app/c
 
 The tickers to collect are listed in [config/tickers.txt](config/tickers.txt). The containers read that file from the host, so changes apply from the next run without rebuilding.
 
+<!-- Testing -->
+## Testing
+
+```bash
+uv pip install -r requirements-dev.txt
+docker compose up -d db      # tests use a separate googlefinance_test database
+pytest
+```
+
+The tests use a fake Google Sheets, so they need no Google account. Live tests against Google, the Google setup and an end-to-end run are described in [docs/testing.md](docs/testing.md).
+
 <!-- Out of Scope -->
 ## Out of Scope
 While the API works as intended, for a production ready API please consider adding:
 
 - <a href="https://fastapi.tiangolo.com/deployment/https/">HTTPS</a> support.
-- <a href="https://fastapi.tiangolo.com/tutorial/testing/">Automated tests</a> for the API, workers and scheduler.
 - Authentication and request rate limiting for API clients (see <a href="https://fastapi.tiangolo.com/tutorial/security">FastAPI security</a>).
 - Monitoring or tracing (using your favorite platform/tools).
 - `GOOGLEFINANCE()` data can be delayed by up to 20 minutes and isn't guaranteed by Google for heavy automated use; for critical uses consider a paid market-data API.
