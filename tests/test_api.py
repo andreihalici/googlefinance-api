@@ -71,6 +71,23 @@ def test_snapshots_by_time_cover_every_ticker(api):
     assert api.get("/snapshots").status_code == 422  # start is required
 
 
+def test_daily_has_one_row_per_ticker_that_traded_that_day(api, clean_db):
+    assert api.get("/daily/latest").status_code == 404  # the fixture's quotes have no trade time
+    close = datetime(2026, 11, 30, 16, 0)
+    db.save_quotes(clean_db, datetime(2026, 11, 30, 21, 30, tzinfo=timezone.utc),
+                   {"AAPL": {"price": 110, "tradetime": close}, "MSFT": {"price": 210, "tradetime": close},
+                    "OLDX": {"price": 5, "tradetime": datetime(2026, 11, 25, 15, 0)}})
+    db.save_quotes(clean_db, datetime(2026, 11, 30, 21, 35, tzinfo=timezone.utc),
+                   {"AAPL": {"price": 111, "tradetime": close}})
+
+    day = api.get("/daily/2026-11-30").json()
+    assert [(q["ticker"], q["price"]) for q in day] == [("AAPL", 111.0), ("MSFT", 210.0)]
+    assert api.get("/daily/latest").json() == day
+    assert [q["ticker"] for q in api.get("/daily/2026-11-25").json()] == ["OLDX"]
+    assert api.get("/daily/2026-11-29").json() == []
+    assert api.get("/daily/yesterday").status_code == 422
+
+
 def test_history_without_google_configured_is_503(api):
     assert api.get("/stocks/historical/AAPL").status_code == 503
 

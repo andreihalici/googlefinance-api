@@ -91,6 +91,8 @@ Interactive docs are at `/docs` on the API.
 |---|---|
 | `GET /stocks/realtime/{ticker}` | The latest collected quote: price, priceopen, high, low, volume, marketcap, tradetime, datadelay, volumeavg, pe, eps, high52, low52, change, beta, changepct, closeyest, shares and currency. |
 | `GET /stocks/snapshots/{ticker}?start=&end=&limit=` | One ticker's quotes over time, newest first. |
+| `GET /daily/{date}` | Every ticker that traded that day, one row each (its last quote of the day), e.g. `/daily/2026-11-30`. Empty on weekends and holidays. |
+| `GET /daily/latest` | The same for the most recent trading day collected. |
 | `GET /snapshots?start=&end=&limit=&offset=` | Every ticker's quotes in a time range, e.g. `?start=2026-11-27` for a whole day. |
 | `GET /stocks/historical/{ticker}` | Daily open, high, low, close and volume, fetched live from Google. |
 

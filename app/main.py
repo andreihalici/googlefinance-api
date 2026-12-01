@@ -116,6 +116,26 @@ def get_snapshots(request: Request,
     return db.quotes_between(request.app.state.pool, start, end, limit, offset)
 
 
+@app.get("/daily/latest", response_model=list[Quote],
+         responses={404: {"description": "Nothing collected yet"}})
+def get_latest_daily_quotes(request: Request):
+    """Every ticker's quote for the most recent trading day collected, one row per ticker."""
+    trade_date = db.latest_trade_date(request.app.state.pool)
+    if trade_date is None:
+        raise HTTPException(404, "No quotes collected yet")
+    return db.daily_quotes(request.app.state.pool, trade_date)
+
+
+@app.get("/daily/{trade_date}", response_model=list[Quote])
+def get_daily_quotes(request: Request,
+                     trade_date: Annotated[date, Path(description="Trading day (exchange date), e.g. 2026-11-30")]):
+    """Every ticker that traded on this day, one row each: its last quote collected for that day.
+
+    Tickers that didn't trade that day are left out (they appear under the day of
+    their last trade). Empty on weekends and holidays."""
+    return db.daily_quotes(request.app.state.pool, trade_date)
+
+
 @app.get("/stocks/historical/{ticker_symbol}", response_model=list[HistoryDay],
          responses={404: {"description": "Unknown ticker"},
                     502: {"description": "Google API request failed"},

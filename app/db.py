@@ -231,6 +231,23 @@ def quotes_for_ticker(pool: ConnectionPool, ticker: str, start, end, limit: int)
         return conn.execute(query, (ticker, start, start, end, end, limit)).fetchall()
 
 
+def daily_quotes(pool: ConnectionPool, trade_date):
+    """One row per ticker that traded on trade_date: its last snapshot of that day."""
+    query = sql.SQL("SELECT {} FROM daily_quotes WHERE trade_date = %s ORDER BY ticker").format(
+        sql.SQL(", ").join(map(sql.Identifier, _COLUMNS)))
+    with pool.connection() as conn:
+        return conn.execute(query, (trade_date,)).fetchall()
+
+
+def latest_trade_date(pool: ConnectionPool):
+    """The trade date of the most recent collection, or None if nothing has been collected."""
+    with pool.connection() as conn:
+        return conn.execute("""
+            SELECT max(tradetime)::date AS trade_date FROM quotes
+            WHERE collected_at >= (SELECT max(collected_at) FROM quotes) - interval '1 day'
+        """).fetchone()["trade_date"]
+
+
 def quotes_between(pool: ConnectionPool, start, end, limit: int, offset: int):
     """Every ticker's snapshots between start and end, newest first."""
     query = _SELECT_QUOTES + sql.SQL("""
